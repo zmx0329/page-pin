@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/background.ts"],
+  "sourcesContent": ["/**\n * Background Service Worker\n * Handles keyboard shortcuts and forwards messages to content scripts\n */\n\n// Listen for keyboard shortcut commands\nchrome.commands.onCommand.addListener((command) => {\n    if (command === 'create-pin') {\n        // Forward the command to the active tab's content script\n        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {\n            if (tabs[0]?.id) {\n                chrome.tabs.sendMessage(tabs[0].id, { type: 'CREATE_PAGE_PIN' });\n            }\n        });\n    }\n});\n\n// Log when the service worker starts\nconsole.log('[Page Pins] Background service worker started');\n"],
+  "mappings": "mBAMA,OAAO,SAAS,UAAU,YAAaA,GAAY,CAC3CA,IAAY,cAEZ,OAAO,KAAK,MAAM,CAAE,OAAQ,GAAM,cAAe,EAAK,EAAIC,GAAS,CAC3DA,EAAK,CAAC,GAAG,IACT,OAAO,KAAK,YAAYA,EAAK,CAAC,EAAE,GAAI,CAAE,KAAM,iBAAkB,CAAC,CAEvE,CAAC,CAET,CAAC,EAGD,QAAQ,IAAI,+CAA+C",
+  "names": ["command", "tabs"]
+}

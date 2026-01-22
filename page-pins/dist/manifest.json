@@ -1,0 +1,37 @@
+{
+    "manifest_version": 3,
+    "name": "Page Pins",
+    "version": "1.0.0",
+    "description": "Pin and search positions in web pages - quickly mark and return to any location",
+    "permissions": [
+        "storage"
+    ],
+    "commands": {
+        "create-pin": {
+            "suggested_key": {
+                "default": "Ctrl+Shift+P",
+                "mac": "Command+Shift+P"
+            },
+            "description": "Create a Page Pin at current position"
+        }
+    },
+    "background": {
+        "service_worker": "background.js"
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "<all_urls>"
+            ],
+            "js": [
+                "content.js"
+            ],
+            "run_at": "document_idle"
+        }
+    ],
+    "icons": {
+        "16": "icons/icon16.png",
+        "48": "icons/icon48.png",
+        "128": "icons/icon128.png"
+    }
+}

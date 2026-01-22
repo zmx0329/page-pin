@@ -1,0 +1,13 @@
+{
+  "name": "page-pins",
+  "version": "1.0.0",
+  "description": "Pin and search positions in web pages",
+  "scripts": {
+    "build": "node build.js",
+    "dev": "node build.js --watch"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3",
+    "esbuild": "^0.20.0"
+  }
+}

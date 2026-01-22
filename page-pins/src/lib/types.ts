@@ -47,6 +47,8 @@ export interface Pin {
     isInvalid: boolean;
     /** CSS selector for the scroll container (for SPA apps) */
     containerSelector?: string | null;
+    /** CSS selector for the element containing the text anchor (for robust positioning) */
+    textElementSelector?: string | null;
 }
 
 /**
@@ -169,13 +171,32 @@ function getElementSelector(el: Element): string | null {
         }
     }
 
-    // Try nth-child
-    const parent = el.parentElement;
-    if (parent) {
-        const siblings = Array.from(parent.children);
-        const index = siblings.indexOf(el) + 1;
-        return `${tagName}:nth-child(${index})`;
+    // Try nth-child with recursion for robustness
+    const path: string[] = [];
+    let current: Element | null = el;
+
+    while (current && current !== document.body && current !== document.documentElement) {
+        let selector = current.tagName.toLowerCase();
+
+        if (current.id) {
+            selector = `#${current.id}`;
+            path.unshift(selector);
+            break; // Stop at ID
+        } else {
+            const parent = current.parentElement;
+            if (parent) {
+                const siblings = Array.from(parent.children).filter(c => c.tagName.toLowerCase() === current!.tagName.toLowerCase());
+                if (siblings.length > 1) {
+                    const index = siblings.indexOf(current) + 1;
+                    selector += `:nth-of-type(${index})`;
+                }
+            }
+            path.unshift(selector);
+            current = current.parentElement;
+        }
     }
+
+    return path.join(' > ');
 
     return null;
 }

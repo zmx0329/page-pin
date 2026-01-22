@@ -148,14 +148,15 @@ export function createTextQuoteAnchor(element: Element): TextQuoteAnchor | null 
 }
 
 /**
- * Find the range matching the anchor
+ * Find the range matching the anchor within a scope (default: document)
  */
-function findAnchorRange(anchor: TextQuoteAnchor): Range | null {
+function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element): Range | null {
     if (!anchor || !anchor.exact) return null;
 
     // Create a TreeWalker to search text nodes
+    const root = scope || document.body;
     const walker = document.createTreeWalker(
-        document.body,
+        root,
         NodeFilter.SHOW_TEXT,
         null
     );
@@ -218,7 +219,7 @@ function findAnchorRange(anchor: TextQuoteAnchor): Range | null {
  * Find an element on the page matching the TextQuoteAnchor
  * Returns the text node's parent element, or the image element
  */
-export function findAnchoredElement(anchor: TextQuoteAnchor): Element | null {
+export function findAnchoredElement(anchor: TextQuoteAnchor, scope?: Element): Element | null {
     if (!anchor || !anchor.exact) {
         return null;
     }
@@ -226,7 +227,8 @@ export function findAnchoredElement(anchor: TextQuoteAnchor): Element | null {
     // Handle image anchors specially
     if (anchor.exact.startsWith('[IMG:')) {
         const imgIdentifier = anchor.exact.slice(5, -1);
-        const images = document.querySelectorAll('img');
+        const root = scope || document;
+        const images = root.querySelectorAll('img');
         for (const img of images) {
             if (img.alt === imgIdentifier || img.src.includes(imgIdentifier)) {
                 return img;
@@ -235,8 +237,8 @@ export function findAnchoredElement(anchor: TextQuoteAnchor): Element | null {
         return null;
     }
 
-    // Attempt to find specific range
-    const range = findAnchorRange(anchor);
+    // Attempt to find specific range within scope
+    const range = findAnchorRange(anchor, scope);
     if (range) {
         return range.commonAncestorContainer instanceof Element
             ? range.commonAncestorContainer
@@ -245,8 +247,9 @@ export function findAnchoredElement(anchor: TextQuoteAnchor): Element | null {
 
     // Fallback: use legacy strict text matching
     // Create a TreeWalker to search text nodes
+    const root = scope || document.body;
     const walker = document.createTreeWalker(
-        document.body,
+        root,
         NodeFilter.SHOW_TEXT,
         null
     );
@@ -387,6 +390,22 @@ export function createElementPin(element: Element): Pin {
         containerSelector = getElementSelector(container);
     }
 
+    // Get exact element selector for robustness (Step 3 refinement)
+    // If we have a selection, use the common ancestor element
+    // Otherwise use the clicked element
+    let targetElement = element;
+
+    // If anchor was created from range, try to find the specific element it belongs to
+    // We can't access 'range' here directly if it was cleared, but createAnchorFromRange doesn't return the element
+    // So distinct logic: re-evaluate selection context just for selector
+    if (selection && !selection.isCollapsed) {
+        const range = selection.getRangeAt(0);
+        const common = range.commonAncestorContainer;
+        targetElement = (common instanceof Element) ? common : (common.parentElement || element);
+    }
+
+    const textElementSelector = getElementSelector(targetElement);
+
     return {
         id: generatePinId(),
         label: defaultLabel,
@@ -398,16 +417,20 @@ export function createElementPin(element: Element): Pin {
         createdAt: Date.now(),
         isInvalid: false,
         containerSelector,
+        textElementSelector, // Store exact DOM path
     };
 }
 
 /**
  * Highlight an element or text match temporarily
  */
-export function highlightElement(element: Element, duration: number = 2000, anchor?: TextQuoteAnchor | null, retryCount = 0): void {
+/**
+ * Highlight an element or text match temporarily
+ */
+export function highlightElement(element: Element, duration: number = 2000, anchor?: TextQuoteAnchor | null, retryCount = 0, scope?: Element): void {
     // Try to highlight exact range first if anchor provided
     if (anchor && !anchor.exact.startsWith('[IMG:')) {
-        const range = findAnchorRange(anchor);
+        const range = findAnchorRange(anchor, scope);
         if (range) {
             // Force reflow to ensure rects are up to date
             void (element as HTMLElement).offsetHeight;
@@ -416,7 +439,7 @@ export function highlightElement(element: Element, duration: number = 2000, anch
 
             // If no rects yet (maybe simply not rendered), retry a few times
             if (rects.length === 0 && retryCount < 5) {
-                setTimeout(() => highlightElement(element, duration, anchor, retryCount + 1), 100);
+                setTimeout(() => highlightElement(element, duration, anchor, retryCount + 1, scope), 100);
                 return;
             }
 

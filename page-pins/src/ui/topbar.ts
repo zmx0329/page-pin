@@ -443,11 +443,32 @@ export class TopBar {
 
         // Handle Element Pin
         if (pin.type === 'element' && pin.anchor) {
-            const element = findAnchoredElement(pin.anchor);
+            // Strategy 1: Use exact DOM path (textElementSelector) if available
+            // This is the most robust way to disambiguate identical text (e.g. sidebar vs content)
+            let scope: Element | undefined = undefined;
+            if (pin.textElementSelector) {
+                const exactElement = document.querySelector(pin.textElementSelector);
+                if (exactElement) {
+                    scope = exactElement; // Narrow down scope to this exact element
+                }
+            }
+
+            // Strategy 2: Use container as scope
+            if (!scope && container instanceof Element && container !== document.body) {
+                scope = container;
+            }
+
+            const element = findAnchoredElement(pin.anchor, scope);
+
             if (element) {
                 // Element found, scroll to it and highlight
                 scrollToElement(element, container).then(() => {
-                    highlightElement(element, 2000, pin.anchor); // Pass anchor for precise text highlighting
+                    // Pass scope to highlightElement to ensure we highlight range inside the correct element
+                    // Currently highlightElement re-searches range globally in findAnchorRange. 
+                    // We need to update highlightElement to accept scope too, or pre-calculate range.
+                    // For now, let's trust that findAnchorRange internally will find the best match or we can pass the found element as scope implicitly?
+                    // Correction: highlightElement calls findAnchorRange(anchor). We need to update highlightElement to support scope.
+                    highlightElement(element, 2000, pin.anchor, 0, scope);
                 });
                 return;
             } else {

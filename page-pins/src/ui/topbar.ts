@@ -23,7 +23,7 @@ import {
     scrollToRange
 } from '../lib/anchor';
 import { getPageChunks, TextChunk } from '../lib/chunker';
-import { exactSearch, SearchResult, createMatchRange } from '../lib/search';
+import { exactSearch, SearchResult, createMatchRange, findQueryInElement } from '../lib/search';
 
 /**
  * Creates the top bar HTML structure
@@ -1171,8 +1171,10 @@ export class TopBar {
                 inline: 'nearest'
             });
 
-            // Highlight the matched keyword text
-            this.highlightSearchKeyword(result);
+            // Show blue flash effect after scroll completes
+            setTimeout(() => {
+                this.showSearchFlash(element);
+            }, 300);
 
             // Hide results dropdown after a brief delay
             setTimeout(() => {
@@ -1183,6 +1185,55 @@ export class TopBar {
             console.error('[Page Pins] Failed to navigate to search result:', error);
             this.showToast('跳转失败', 'error');
         }
+    }
+
+    /**
+     * Show a blue flash effect at the element's position
+     */
+    private showSearchFlash(element: Element): void {
+        const rect = element.getBoundingClientRect();
+
+        // Create the flash bar (full width blue line) - use fixed position for SPA compatibility
+        const flash = document.createElement('div');
+        flash.style.cssText = `
+            position: fixed;
+            left: 0;
+            right: 0;
+            top: ${rect.top - 2}px;
+            height: ${Math.max(rect.height + 4, 8)}px;
+            background: linear-gradient(90deg, transparent, rgba(0, 123, 255, 0.5), rgba(0, 123, 255, 0.7), rgba(0, 123, 255, 0.5), transparent);
+            z-index: 2147483646;
+            pointer-events: none;
+            animation: page-pins-search-flash 1.5s ease-out forwards;
+        `;
+
+        // Add animation style if not exists
+        if (!document.getElementById('page-pins-search-flash-style')) {
+            const style = document.createElement('style');
+            style.id = 'page-pins-search-flash-style';
+            style.textContent = `
+                @keyframes page-pins-search-flash {
+                    0% { 
+                        opacity: 1;
+                        transform: scaleY(1.5);
+                    }
+                    30% {
+                        opacity: 1;
+                        transform: scaleY(1);
+                    }
+                    100% { 
+                        opacity: 0;
+                        transform: scaleY(0.5);
+                    }
+                }
+            `;
+            document.head.appendChild(style);
+        }
+
+        document.body.appendChild(flash);
+
+        // Remove flash after animation
+        setTimeout(() => flash.remove(), 1600);
     }
 
     /**
@@ -1217,14 +1268,24 @@ export class TopBar {
             const query = searchInput?.value?.trim();
 
             if (!query) {
+                console.log('[Page Pins] No query, using element highlight');
                 this.highlightSearchTarget(result.chunk.element);
                 return;
             }
 
-            // Create a range for the matched text
-            const matchRange = createMatchRange(result.chunk, result.matchIndex, query.length);
+            console.log('[Page Pins] Trying to highlight keyword:', query);
+
+            // Try method 1: Create a range for the matched text using chunk info
+            let matchRange = createMatchRange(result.chunk, result.matchIndex, query.length);
+
+            // Try method 2: Search for query in the element directly
+            if (!matchRange) {
+                console.log('[Page Pins] createMatchRange failed, trying findQueryInElement');
+                matchRange = findQueryInElement(result.chunk.element, query);
+            }
 
             if (matchRange) {
+                console.log('[Page Pins] Found match range, wrapping with mark');
                 // Use surroundContents to wrap with mark element
                 const mark = document.createElement('mark');
                 mark.className = 'page-pins-search-highlight';
@@ -1233,6 +1294,7 @@ export class TopBar {
                 try {
                     matchRange.surroundContents(mark);
                     this.currentSearchHighlight = mark;
+                    console.log('[Page Pins] Successfully highlighted keyword');
 
                     // Remove highlight after 2 seconds
                     setTimeout(() => {
@@ -1242,11 +1304,12 @@ export class TopBar {
                     return;
                 } catch (e) {
                     // surroundContents may fail if range crosses element boundaries
-                    console.warn('[Page Pins] Could not wrap text with mark, falling back to element highlight');
+                    console.warn('[Page Pins] Could not wrap text with mark:', e);
                 }
             }
 
             // Fallback: highlight the entire element
+            console.log('[Page Pins] Falling back to element highlight');
             this.highlightSearchTarget(result.chunk.element);
 
         } catch (error) {

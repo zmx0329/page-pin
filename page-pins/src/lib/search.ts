@@ -148,18 +148,35 @@ export function createMatchRange(chunk: TextChunk, matchIndex: number, matchLeng
         }
 
         const text = textNode.textContent || '';
-        const normalizedText = text.toLowerCase();
-        const chunkText = chunk.text.toLowerCase();
 
-        // Find where chunk.text starts in the actual text node
-        // (chunk.text is trimmed, so we need to find its position)
-        const trimmedStart = text.indexOf(chunk.text.charAt(0) === text.charAt(0) ? chunk.text : chunk.text.trimStart());
+        // Find the chunk text position in the text node
+        const chunkStartInNode = text.indexOf(chunk.text);
+        if (chunkStartInNode === -1) {
+            // Try with trimmed text
+            const trimmedChunk = chunk.text.trim();
+            const trimmedStart = text.indexOf(trimmedChunk);
+            if (trimmedStart === -1) {
+                return null;
+            }
+            // Calculate actual position
+            const actualStart = trimmedStart + matchIndex;
+            const actualEnd = actualStart + matchLength;
+
+            if (actualEnd > text.length || actualStart < 0) {
+                return null;
+            }
+
+            const matchRange = document.createRange();
+            matchRange.setStart(textNode, actualStart);
+            matchRange.setEnd(textNode, actualEnd);
+            return matchRange;
+        }
 
         // Calculate actual position in text node
-        const actualStart = Math.max(0, trimmedStart) + matchIndex;
+        const actualStart = chunkStartInNode + matchIndex;
         const actualEnd = actualStart + matchLength;
 
-        if (actualEnd > text.length) {
+        if (actualEnd > text.length || actualStart < 0) {
             return null;
         }
 
@@ -172,4 +189,38 @@ export function createMatchRange(chunk: TextChunk, matchIndex: number, matchLeng
         console.warn('[Page Pins] Failed to create match range:', error);
         return null;
     }
+}
+
+/**
+ * Find and create a range for the query text within an element
+ */
+export function findQueryInElement(element: Element, query: string): Range | null {
+    const normalizedQuery = query.toLowerCase();
+
+    // Walk through all text nodes in the element
+    const walker = document.createTreeWalker(
+        element,
+        NodeFilter.SHOW_TEXT,
+        null
+    );
+
+    let textNode: Text | null;
+    while ((textNode = walker.nextNode() as Text | null)) {
+        const text = textNode.textContent || '';
+        const normalizedText = text.toLowerCase();
+        const matchIndex = normalizedText.indexOf(normalizedQuery);
+
+        if (matchIndex !== -1) {
+            try {
+                const range = document.createRange();
+                range.setStart(textNode, matchIndex);
+                range.setEnd(textNode, matchIndex + query.length);
+                return range;
+            } catch (e) {
+                continue;
+            }
+        }
+    }
+
+    return null;
 }

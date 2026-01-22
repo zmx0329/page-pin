@@ -519,16 +519,7 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
             : rangeForSelector.commonAncestorContainer.parentElement)
         : element;
 
-    const positionScope = container instanceof Element ? container : document.body;
-    let positionScopeNode: Node | Range | undefined = positionScope;
-    if (rangeForSelector) {
-        const rangeContainer = rangeForSelector.commonAncestorContainer;
-        const rangeElement = rangeContainer instanceof Element ? rangeContainer : rangeContainer.parentElement;
-        if (rangeElement && !positionScope.contains(rangeElement)) {
-            positionScopeNode = document.body;
-        }
-    }
-
+    const positionScopeNode: Node | Range | undefined = anchorElement || element || document.body;
     const position = await createPositionAnchorFromRange(rangeForSelector, positionScopeNode);
     if (position) {
         anchor.position = position;

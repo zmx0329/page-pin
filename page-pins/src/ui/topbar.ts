@@ -4,7 +4,14 @@
  */
 
 import { topBarStyles } from './styles';
-import { Pin, createPagePin, getContainerFromSelector, scrollContainer } from '../lib/types';
+import {
+    Pin,
+    createPagePin,
+    getContainerFromSelector,
+    scrollContainer,
+    getScrollPosition,
+    findScrollContainerFromViewport
+} from '../lib/types';
 import { getPinsForCurrentUrl, addPin, deletePin, updatePin } from '../lib/storage';
 import {
     createElementPin,
@@ -72,6 +79,7 @@ export class TopBar {
     private pendingSelectionElement: Element | null = null;
     private pendingSelectionAt: number = 0;
     private readonly pendingSelectionGraceMs: number = 1000;
+    private lastAddPinAt: number = 0;
 
     constructor() {
         // Create host element for Shadow DOM
@@ -265,6 +273,15 @@ export class TopBar {
         this.pendingSelectionAt = Date.now();
     }
 
+    private triggerAddPinFromButton(): void {
+        const now = Date.now();
+        if (now - this.lastAddPinAt < 400) {
+            return;
+        }
+        this.lastAddPinAt = now;
+        void this.handleAddPin(true);
+    }
+
     private getSelectionContext(): { element: Element; range: Range } | null {
         if (!this.pendingSelectionRange || !this.pendingSelectionElement) {
             return null;
@@ -426,9 +443,13 @@ export class TopBar {
      */
     private getAnchorScope(pin: Pin, container: Element | Window): Element | undefined {
         if (pin.textElementSelector) {
-            const exactElement = document.querySelector(pin.textElementSelector);
-            if (exactElement) {
-                return exactElement;
+            try {
+                const exactElement = document.querySelector(pin.textElementSelector);
+                if (exactElement) {
+                    return exactElement;
+                }
+            } catch (error) {
+                console.warn('[Page Pins] Invalid text element selector:', pin.textElementSelector, error);
             }
         }
 
@@ -459,7 +480,8 @@ export class TopBar {
         const scope = this.getAnchorScope(pin, container);
         const containerScope = container instanceof Element ? container : document.body;
         const fallbackScope = containerScope !== scope ? containerScope : undefined;
-        return await findAnchorRangeNear(pin.anchor, scope, fallbackScope, pin.scrollY, container, containerScope);
+        const positionScope = scope || containerScope;
+        return await findAnchorRangeNear(pin.anchor, scope, fallbackScope, pin.scrollY, container, positionScope);
     }
 
     private async loadPins(): Promise<void> {
@@ -722,10 +744,33 @@ export class TopBar {
         }
 
         // Fallback to Scroll Position (Page Pin)
-        scrollContainer(container, pin.scrollY);
+        let targetContainer = container;
+        const { scrollHeight, clientHeight } = getScrollPosition(targetContainer);
+        if (scrollHeight - clientHeight <= 10) {
+            const fallback = findScrollContainerFromViewport();
+            if (fallback !== targetContainer) {
+                targetContainer = fallback;
+            }
+        }
+
+        const { scrollHeight: targetScrollHeight, clientHeight: targetClientHeight } = getScrollPosition(targetContainer);
+        const targetMaxScroll = targetScrollHeight - targetClientHeight;
+        let targetScrollY = pin.scrollY;
+        if (targetMaxScroll > 10) {
+            const percentTarget = Math.round((pin.percent / 100) * targetMaxScroll);
+            if (targetScrollY > targetMaxScroll + 10 || targetScrollY < 0) {
+                targetScrollY = percentTarget;
+            }
+        }
+
+        scrollContainer(targetContainer, targetScrollY);
+
+        if (targetContainer !== container && container !== window) {
+            scrollContainer(container, targetScrollY);
+        }
 
         // Show temporary highlight marker
-        this.showScrollMarker(pin.scrollY, container);
+        this.showScrollMarker(targetScrollY, targetContainer);
     }
 
     private async markPinInvalid(pin: Pin): Promise<void> {
@@ -810,9 +855,10 @@ export class TopBar {
         if (addPinBtn) {
             addPinBtn.addEventListener('mousedown', () => {
                 this.captureSelectionForPin();
+                this.triggerAddPinFromButton();
             });
             addPinBtn.addEventListener('click', () => {
-                this.handleAddPin(true);
+                this.triggerAddPinFromButton();
             });
         }
 

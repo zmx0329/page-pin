@@ -100,20 +100,30 @@ function isScrollableElement(el: Element): boolean {
     return el.scrollHeight > el.clientHeight + 10;
 }
 
-function findNearestScrollableAncestor(element: Element | null): Element | null {
+function findBestScrollableAncestor(element: Element | null): Element | null {
     let current: Element | null = element;
+    let best: Element | null = null;
+    let bestScrollArea = 0;
     while (current && current !== document.body) {
         if (isScrollableElement(current)) {
-            return current;
+            const scrollableHeight = current.scrollHeight - current.clientHeight;
+            if (scrollableHeight > bestScrollArea) {
+                bestScrollArea = scrollableHeight;
+                best = current;
+            }
         }
         current = current.parentElement;
     }
 
     if (document.body && isScrollableElement(document.body)) {
-        return document.body;
+        const scrollableHeight = document.body.scrollHeight - document.body.clientHeight;
+        if (scrollableHeight > bestScrollArea) {
+            bestScrollArea = scrollableHeight;
+            best = document.body;
+        }
     }
 
-    return null;
+    return best;
 }
 
 /**
@@ -183,7 +193,7 @@ export function findScrollContainerFromViewport(): Element | Window {
     const y = Math.floor(window.innerHeight / 2);
     const target = document.elementFromPoint(x, y);
     const element = target instanceof Element ? target : target?.parentElement || null;
-    const nearest = findNearestScrollableAncestor(element);
+    const nearest = findBestScrollableAncestor(element);
     if (nearest) {
         return nearest;
     }
@@ -195,7 +205,7 @@ export function findScrollContainerFromViewport(): Element | Window {
  * Find the nearest scroll container for a given element, otherwise fallback to global detection.
  */
 export function findScrollContainerForElement(element: Element | null): Element | Window {
-    const nearest = findNearestScrollableAncestor(element);
+    const nearest = findBestScrollableAncestor(element);
     if (nearest) {
         return nearest;
     }
@@ -206,20 +216,15 @@ export function findScrollContainerForElement(element: Element | null): Element 
  * Get a CSS selector for an element
  */
 function getElementSelector(el: Element): string | null {
-    if (el.id) {
-        return `#${el.id}`;
-    }
-
-    // Try to build a unique selector
-    const tagName = el.tagName.toLowerCase();
-    const classes = Array.from(el.classList).slice(0, 2).join('.');
-
-    if (classes) {
-        const selector = `${tagName}.${classes}`;
-        // Verify it's unique
-        if (document.querySelectorAll(selector).length === 1) {
-            return selector;
+    const escapeIdentifier = (value: string): string => {
+        if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+            return CSS.escape(value);
         }
+        return value.replace(/([ !"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+    };
+
+    if (el.id) {
+        return `#${escapeIdentifier(el.id)}`;
     }
 
     // Try nth-child with recursion for robustness
@@ -289,8 +294,15 @@ export function scrollContainer(container: Element | Window, scrollY: number): v
 export function getContainerFromSelector(selector: string | null | undefined): Element | Window {
     if (!selector) return findScrollContainerFromViewport();
 
-    const el = document.querySelector(selector);
-    return el || findScrollContainerFromViewport();
+    try {
+        const el = document.querySelector(selector);
+        if (el && isScrollableElement(el)) {
+            return el;
+        }
+    } catch (error) {
+        console.warn('[Page Pins] Invalid container selector:', selector, error);
+    }
+    return findScrollContainerFromViewport();
 }
 
 /**

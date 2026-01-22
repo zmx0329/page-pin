@@ -374,4 +374,40 @@ export const topBarStyles = `
       color: #0a84ff;
     }
   }
+
+  .toast {
+    position: fixed;
+    top: 48px;
+    right: 16px;
+    z-index: 2147483647;
+    max-width: 280px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+
+    background-color: rgba(0, 0, 0, 0.75);
+    color: #fff;
+  }
+
+  .toast.show {
+    opacity: 1;
+  }
+
+  .toast.error {
+    background-color: rgba(200, 60, 60, 0.9);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .toast {
+      background-color: rgba(20, 20, 20, 0.9);
+      color: #f1f1f1;
+    }
+    .toast.error {
+      background-color: rgba(160, 50, 50, 0.95);
+    }
+  }
 `;

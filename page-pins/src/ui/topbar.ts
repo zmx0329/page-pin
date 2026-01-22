@@ -6,7 +6,15 @@
 import { topBarStyles } from './styles';
 import { Pin, createPagePin, getContainerFromSelector, scrollContainer } from '../lib/types';
 import { getPinsForCurrentUrl, addPin, deletePin, updatePin } from '../lib/storage';
-import { createElementPin, findAnchoredElement, highlightElement, scrollToElement } from '../lib/anchor';
+import {
+    createElementPin,
+    findAnchorRange,
+    findAnchoredElement,
+    highlightElement,
+    highlightRange,
+    scrollToElement,
+    scrollToRange
+} from '../lib/anchor';
 
 /**
  * Creates the top bar HTML structure
@@ -41,6 +49,8 @@ function createTopBarHTML(): string {
         <polyline points="18 15 12 9 6 15"></polyline>
       </svg>
     </button>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
   `;
 }
 
@@ -56,6 +66,8 @@ export class TopBar {
     private rebindPinId: string | null = null;
     private editingPinId: string | null = null;
     private lastHighlightedElement: HTMLElement | null = null;
+    private toastTimeout: number | null = null;
+    private previousCursor: string | null = null;
 
     constructor() {
         // Create host element for Shadow DOM
@@ -89,6 +101,13 @@ export class TopBar {
                 // e.preventDefault(); // Optional: prevent text selection if desired
             }
         }, true);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && this.isSelecting) {
+                this.setSelectionMode(false);
+                this.showToast('已取消重新绑定');
+            }
+        });
     }
 
     /**
@@ -107,6 +126,31 @@ export class TopBar {
         }
     }
 
+    private clearHoverHighlight(): void {
+        if (this.lastHighlightedElement) {
+            this.lastHighlightedElement.style.outline = '';
+            this.lastHighlightedElement = null;
+        }
+    }
+
+    private setSelectionMode(active: boolean): void {
+        this.isSelecting = active;
+        if (active) {
+            if (this.previousCursor === null) {
+                this.previousCursor = document.body.style.cursor || '';
+            }
+            document.body.style.cursor = 'crosshair';
+        } else if (this.previousCursor !== null) {
+            document.body.style.cursor = this.previousCursor;
+            this.previousCursor = null;
+        }
+
+        if (!active) {
+            this.clearHoverHighlight();
+            this.rebindPinId = null;
+        }
+    }
+
     /**
      * Handle global click events (capture phase)
      */
@@ -116,11 +160,16 @@ export class TopBar {
             return;
         }
 
+        const target = this.getEventTargetElement(e);
+        if (!target) {
+            return;
+        }
+
         // Check for Alt + Click (Element Pin creation)
         if (e.altKey && !this.isSelecting) {
             e.preventDefault();
             e.stopPropagation();
-            this.handleElementSelection(e.target as Element);
+            void this.handleElementSelection(target, e, null);
             return;
         }
 
@@ -128,35 +177,104 @@ export class TopBar {
         if (this.isSelecting) {
             e.preventDefault();
             e.stopPropagation();
-            this.handleElementSelection(e.target as Element);
-            this.isSelecting = false;
-            this.rebindPinId = null;
-            if (this.lastHighlightedElement) {
-                this.lastHighlightedElement.style.outline = '';
-                this.lastHighlightedElement = null;
-            }
+            void this.handleElementSelection(target, e, this.rebindPinId);
+            this.setSelectionMode(false);
         }
+    }
+
+    private getEventTargetElement(e: MouseEvent): Element | null {
+        const target = e.target as Node | null;
+        if (!target) return null;
+        if (target instanceof Element) return target;
+        return target.parentElement;
+    }
+
+    private getRangeFromPoint(e: MouseEvent): Range | null {
+        const doc = document as Document & {
+            caretRangeFromPoint?: (x: number, y: number) => Range | null;
+            caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+        };
+
+        if (doc.caretRangeFromPoint) {
+            return doc.caretRangeFromPoint(e.clientX, e.clientY);
+        }
+
+        const position = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+        if (position && position.offsetNode) {
+            const range = document.createRange();
+            range.setStart(position.offsetNode, position.offset);
+            range.collapse(true);
+            return range;
+        }
+
+        return null;
+    }
+
+    private isRangeWithinElement(range: Range, element: Element): boolean {
+        const container = range.commonAncestorContainer;
+        if (container instanceof Element) {
+            return element.contains(container);
+        }
+        return container.parentElement ? element.contains(container.parentElement) : false;
+    }
+
+    private showToast(message: string, tone: 'info' | 'error' = 'info'): void {
+        const toast = this.shadowRoot.getElementById('toast');
+        if (!toast) return;
+
+        if (!message) {
+            this.hideToast();
+            return;
+        }
+
+        toast.textContent = message;
+        toast.classList.remove('info', 'error');
+        toast.classList.add('show');
+        if (tone === 'error') {
+            toast.classList.add('error');
+        }
+
+        if (this.toastTimeout) {
+            window.clearTimeout(this.toastTimeout);
+        }
+
+        this.toastTimeout = window.setTimeout(() => {
+            this.hideToast();
+        }, 2000);
+    }
+
+    private hideToast(): void {
+        const toast = this.shadowRoot.getElementById('toast');
+        if (!toast) return;
+        toast.classList.remove('show', 'info', 'error');
+        toast.textContent = '';
     }
 
     /**
      * Handle element selection for Pin creation or rebinding
      */
-    private async handleElementSelection(element: Element): Promise<void> {
+    private async handleElementSelection(element: Element, event?: MouseEvent, rebindPinId?: string | null): Promise<void> {
         try {
+            const rangeHint = event ? this.getRangeFromPoint(event) : null;
+            const usableRangeHint = rangeHint && this.isRangeWithinElement(rangeHint, element)
+                ? rangeHint
+                : null;
+
             // Apply highlight effect
             highlightElement(element);
 
-            if (this.rebindPinId) {
+            if (rebindPinId) {
                 // Rebind existing pin
-                const pin = this.pins.find(p => p.id === this.rebindPinId);
+                const pin = this.pins.find(p => p.id === rebindPinId);
                 if (pin) {
-                    const newPinData = createElementPin(element);
+                    const newPinData = await createElementPin(element, usableRangeHint);
 
                     // Update pin data
                     pin.anchor = newPinData.anchor;
                     pin.scrollY = newPinData.scrollY;
                     pin.percent = newPinData.percent;
                     pin.containerSelector = newPinData.containerSelector;
+                    pin.textElementSelector = newPinData.textElementSelector;
                     pin.isInvalid = false;
 
                     // Save updates
@@ -165,15 +283,17 @@ export class TopBar {
                         scrollY: pin.scrollY,
                         percent: pin.percent,
                         containerSelector: pin.containerSelector,
+                        textElementSelector: pin.textElementSelector,
                         isInvalid: false
                     });
 
                     this.renderPinList();
+                    this.showToast('重新绑定成功');
                     console.log(`[Page Pins] Pin rebound: ${pin.label}`);
                 }
             } else {
                 // Create new Element Pin
-                const pin = createElementPin(element);
+                const pin = await createElementPin(element, usableRangeHint);
                 await addPin(pin);
                 this.pins.push(pin);
                 this.renderPinList(pin.id); // Render and start editing
@@ -181,6 +301,7 @@ export class TopBar {
             }
         } catch (error) {
             console.error('[Page Pins] Failed to process element selection:', error);
+            this.showToast('无法创建该位置的 Pin', 'error');
         }
     }
 
@@ -188,8 +309,9 @@ export class TopBar {
      * Start rebind mode for a pin
      */
     private startRebind(pinId: string): void {
-        this.isSelecting = true;
         this.rebindPinId = pinId;
+        this.setSelectionMode(true);
+        this.showToast('重新绑定：请点击页面元素');
         console.log(`[Page Pins] Started rebinding for pin: ${pinId}. Please click on an element.`);
         // TODO: Show a toast or notification asking user to select an element
         // For now, reliance on console log or user intuition
@@ -231,20 +353,48 @@ export class TopBar {
     /**
      * Load pins from storage and render
      */
+    private getAnchorScope(pin: Pin, container: Element | Window): Element | undefined {
+        if (pin.textElementSelector) {
+            const exactElement = document.querySelector(pin.textElementSelector);
+            if (exactElement) {
+                return exactElement;
+            }
+        }
+
+        if (container instanceof Element && container !== document.body) {
+            return container;
+        }
+
+        return undefined;
+    }
+
+    private async isElementPinValid(pin: Pin): Promise<boolean> {
+        if (!pin.anchor) return false;
+
+        const container = getContainerFromSelector(pin.containerSelector);
+        const scope = this.getAnchorScope(pin, container);
+
+        if (pin.anchor.exact.startsWith('[IMG:')) {
+            const element = await findAnchoredElement(pin.anchor, scope);
+            return !!element;
+        }
+
+        const range = await findAnchorRange(pin.anchor, scope);
+        return !!range;
+    }
+
     private async loadPins(): Promise<void> {
         try {
             this.pins = await getPinsForCurrentUrl();
 
             // Validate element pins
-            let hasChanges = false;
             for (const pin of this.pins) {
                 if (pin.type === 'element' && pin.anchor) {
-                    const isValid = !!findAnchoredElement(pin.anchor);
-                    if (pin.isInvalid !== !isValid) {
-                        pin.isInvalid = !isValid;
-                        hasChanges = true;
-                        // Persist validation status
-                        await updatePin(pin.id, { isInvalid: !isValid });
+                    const isValid = await this.isElementPinValid(pin);
+
+                    if (isValid && pin.isInvalid) {
+                        pin.isInvalid = false;
+                        await updatePin(pin.id, { isInvalid: false });
                     }
                 }
             }
@@ -345,7 +495,7 @@ export class TopBar {
 
                     // Don't navigate if clicking delete button or rebind button or in editing mode
                     if (!target.classList.contains('pin-delete') && !target.classList.contains('pin-rebind') && !this.editingPinId) {
-                        this.navigateToPin(pin);
+                        void this.navigateToPin(pin);
                     }
                 });
 
@@ -432,10 +582,7 @@ export class TopBar {
     /**
      * Navigate to a pin's position
      */
-    /**
-     * Navigate to a pin's position
-     */
-    private navigateToPin(pin: Pin): void {
+    private async navigateToPin(pin: Pin): Promise<void> {
         console.log(`[Page Pins] Navigating to pin: ${pin.label}`);
 
         // Get the correct scroll container (for SPA apps)
@@ -443,39 +590,39 @@ export class TopBar {
 
         // Handle Element Pin
         if (pin.type === 'element' && pin.anchor) {
-            // Strategy 1: Use exact DOM path (textElementSelector) if available
-            // This is the most robust way to disambiguate identical text (e.g. sidebar vs content)
-            let scope: Element | undefined = undefined;
-            if (pin.textElementSelector) {
-                const exactElement = document.querySelector(pin.textElementSelector);
-                if (exactElement) {
-                    scope = exactElement; // Narrow down scope to this exact element
+            const scope = this.getAnchorScope(pin, container);
+
+            if (pin.anchor.exact.startsWith('[IMG:')) {
+                const element = await findAnchoredElement(pin.anchor, scope);
+                if (element) {
+                    await scrollToElement(element, container);
+                    highlightElement(element);
+                    if (pin.isInvalid) {
+                        pin.isInvalid = false;
+                        await updatePin(pin.id, { isInvalid: false });
+                        this.renderPinList();
+                    }
+                    return;
                 }
-            }
 
-            // Strategy 2: Use container as scope
-            if (!scope && container instanceof Element && container !== document.body) {
-                scope = container;
-            }
-
-            const element = findAnchoredElement(pin.anchor, scope);
-
-            if (element) {
-                // Element found, scroll to it and highlight
-                scrollToElement(element, container).then(() => {
-                    // Pass scope to highlightElement to ensure we highlight range inside the correct element
-                    // Currently highlightElement re-searches range globally in findAnchorRange. 
-                    // We need to update highlightElement to accept scope too, or pre-calculate range.
-                    // For now, let's trust that findAnchorRange internally will find the best match or we can pass the found element as scope implicitly?
-                    // Correction: highlightElement calls findAnchorRange(anchor). We need to update highlightElement to support scope.
-                    highlightElement(element, 2000, pin.anchor, 0, scope);
-                });
+                await this.markPinInvalid(pin);
                 return;
-            } else {
-                console.warn('[Page Pins] Element anchor not found (invalidated)');
-                // TODO: Mark pin as invalid in UI (Step 3)
-                // For now, allow fallback to scroll position but warn
             }
+
+            const range = await findAnchorRange(pin.anchor, scope);
+            if (range) {
+                await scrollToRange(range, container);
+                highlightRange(range);
+                if (pin.isInvalid) {
+                    pin.isInvalid = false;
+                    await updatePin(pin.id, { isInvalid: false });
+                    this.renderPinList();
+                }
+                return;
+            }
+
+            await this.markPinInvalid(pin);
+            return;
         }
 
         // Fallback to Scroll Position (Page Pin)
@@ -483,6 +630,15 @@ export class TopBar {
 
         // Show temporary highlight marker
         this.showScrollMarker(pin.scrollY, container);
+    }
+
+    private async markPinInvalid(pin: Pin): Promise<void> {
+        if (!pin.isInvalid) {
+            pin.isInvalid = true;
+            await updatePin(pin.id, { isInvalid: true });
+            this.renderPinList();
+        }
+        this.showToast('定位失败：该 Pin 的锚点已失效（页面内容可能已更新）', 'error');
     }
 
     /**

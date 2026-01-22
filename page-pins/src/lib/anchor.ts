@@ -4,214 +4,188 @@
  * Based on W3C Web Annotation standard
  */
 
+import { describeTextQuote, createTextQuoteSelectorMatcher } from '@apache-annotator/dom';
 import type { TextQuoteAnchor, Pin } from './types';
 import { generatePinId, getScrollPosition, findScrollContainer, calculateScrollPercent } from './types';
 
+const MAX_LABEL_LENGTH = 15;
+const MAX_ANCHOR_RANGE = 32;
+
 /**
- * Text node match result
+ * Check if element is an image
  */
-interface TextNodeMatch {
-    node: Text;
-    offset: number;
+function isImageElement(element: Element): element is HTMLImageElement {
+    return element.tagName === 'IMG';
 }
 
 /**
- * Extract visible text from an element or selection
+ * Extract visible text from an element
  */
 function getElementText(element: Element): string {
-    // For images, return empty string (will be handled by naming logic)
-    if (element.tagName === 'IMG') {
+    if (isImageElement(element)) {
         return '';
     }
 
-    // Get text content, clean up whitespace
     const text = element.textContent || '';
     return text.replace(/\s+/g, ' ').trim();
 }
 
 /**
- * Get text context for selection/range
+ * Build an image anchor from alt/src
  */
-function getSelectionContext(range: Range, contextLength: number = 32): { prefix: string; suffix: string } {
-    const container = range.commonAncestorContainer;
-    const textContent = container.textContent || '';
+function createImageAnchor(img: HTMLImageElement): TextQuoteAnchor {
+    const alt = img.alt || '';
+    const src = img.src || '';
+    const anchorText = alt || src.split('/').pop()?.split('?')[0] || 'image';
 
-    // This is a simplified context extraction.
-    // For robust context, we would need to walk the DOM.
-    // Here we use the text content of the common ancestor.
-
-    const selectedText = range.toString();
-    // We can't easily get the index in the full textContent from just the Range object reliably across all node types without normalization.
-    // But we can try to find the selected text in the container's text.
-
-    // A better approach for robust anchoring is using the text content of the parent element
-    // and the offset logic.
-
-    // For now, let's use a simpler heuristic:
-    // If we have a robust selection, the user likely selected a unique phrase.
-    // We will attempt to use the element text context logic if the range is inside one element.
-
-    if (container.nodeType === Node.TEXT_NODE) {
-        const text = container.textContent || '';
-        const start = range.startOffset;
-        const end = range.endOffset;
-
-        const prefix = text.slice(Math.max(0, start - contextLength), start).trim();
-        const suffix = text.slice(end, end + contextLength).trim();
-        return { prefix, suffix };
-    }
-
-    // If across multiple nodes, fallback to element context
-    if (container instanceof Element) {
-        return getTextContext(container, contextLength);
-    }
-
-    if (container.parentElement) {
-        return getTextContext(container.parentElement, contextLength);
-    }
-
-    return { prefix: '', suffix: '' };
+    return {
+        exact: `[IMG:${anchorText}]`,
+        prefix: '',
+        suffix: '',
+    };
 }
 
+/**
+ * Find first non-empty text node within an element
+ */
+function findFirstTextNode(root: Element): Text | null {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let node = walker.nextNode() as Text | null;
+
+    while (node) {
+        if ((node.textContent || '').trim().length > 0) {
+            return node;
+        }
+        node = walker.nextNode() as Text | null;
+    }
+
+    return null;
+}
 
 /**
- * Get text context around a target element for disambiguation
+ * Create a small range from a text node
  */
-function getTextContext(element: Element, contextLength: number = 32): { prefix: string; suffix: string } {
-    const parent = element.parentElement;
-    if (!parent) {
-        return { prefix: '', suffix: '' };
+function createRangeFromTextNode(node: Text, maxLength: number = MAX_ANCHOR_RANGE): Range | null {
+    const text = node.textContent || '';
+    if (!text) return null;
+
+    const range = document.createRange();
+    const endOffset = Math.min(text.length, maxLength);
+    range.setStart(node, 0);
+    range.setEnd(node, endOffset);
+    return range;
+}
+
+/**
+ * Expand a collapsed range into a small text slice
+ */
+function expandCollapsedRange(range: Range, maxLength: number = MAX_ANCHOR_RANGE): Range | null {
+    if (!range.collapsed) return range;
+
+    let container: Node = range.startContainer;
+    let offset = range.startOffset;
+
+    if (container.nodeType !== Node.TEXT_NODE) {
+        if (container instanceof Element) {
+            const textNode = findFirstTextNode(container);
+            if (!textNode) return null;
+            container = textNode;
+            offset = 0;
+        } else {
+            return null;
+        }
     }
 
-    const parentText = parent.textContent || '';
-    const elementText = element.textContent || '';
+    const textNode = container as Text;
+    const text = textNode.textContent || '';
+    if (!text) return null;
 
-    const index = parentText.indexOf(elementText);
-    if (index === -1) {
-        return { prefix: '', suffix: '' };
-    }
+    const half = Math.floor(maxLength / 2);
+    const start = Math.max(0, Math.min(offset, text.length) - half);
+    const end = Math.min(text.length, start + maxLength);
 
-    const prefix = parentText.slice(Math.max(0, index - contextLength), index).trim();
-    const suffix = parentText.slice(index + elementText.length, index + elementText.length + contextLength).trim();
-
-    return { prefix, suffix };
+    const expanded = document.createRange();
+    expanded.setStart(textNode, start);
+    expanded.setEnd(textNode, end);
+    return expanded;
 }
 
 /**
  * Create a TextQuoteAnchor from Range (Selection)
  */
-export function createAnchorFromRange(range: Range): TextQuoteAnchor | null {
-    const exact = range.toString().replace(/\s+/g, ' ').trim();
-    if (!exact) return null;
+async function createAnchorFromRange(range: Range | null): Promise<TextQuoteAnchor | null> {
+    if (!range) return null;
 
-    const { prefix, suffix } = getSelectionContext(range);
+    const normalized = expandCollapsedRange(range);
+    if (!normalized || normalized.toString().trim() === '') return null;
 
-    return {
-        exact: exact.slice(0, 200),
-        prefix,
-        suffix
-    };
+    try {
+        const selector = await describeTextQuote(normalized);
+        return {
+            exact: selector.exact,
+            prefix: selector.prefix,
+            suffix: selector.suffix,
+        };
+    } catch (error) {
+        console.warn('[Page Pins] Failed to describe text quote:', error);
+        return null;
+    }
 }
 
 /**
- * Create a TextQuoteAnchor for an element
+ * Create a range from a clicked element (fallback)
  */
-export function createTextQuoteAnchor(element: Element): TextQuoteAnchor | null {
-    const exact = getElementText(element);
-
-    // If no text, can't create a text anchor
-    if (!exact) {
-        // For images, create an anchor based on alt text or src
-        if (element.tagName === 'IMG') {
-            const img = element as HTMLImageElement;
-            const alt = img.alt || '';
-            const src = img.src || '';
-
-            // Use alt text if available, otherwise use part of src
-            const anchorText = alt || src.split('/').pop()?.split('?')[0] || 'image';
-            return {
-                exact: `[IMG:${anchorText}]`,
-                prefix: '',
-                suffix: '',
-            };
-        }
-        return null;
-    }
-
-    const { prefix, suffix } = getTextContext(element);
-
-    return {
-        exact: exact.slice(0, 200), // Limit exact text length
-        prefix,
-        suffix,
-    };
+function createRangeFromElement(element: Element): Range | null {
+    const textNode = findFirstTextNode(element);
+    if (!textNode) return null;
+    return createRangeFromTextNode(textNode, MAX_ANCHOR_RANGE);
 }
 
 /**
  * Find the range matching the anchor within a scope (default: document)
  */
-function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element): Range | null {
-    if (!anchor || !anchor.exact) return null;
+export async function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element): Promise<Range | null> {
+    if (!anchor || !anchor.exact || anchor.exact.startsWith('[IMG:')) return null;
 
-    // Create a TreeWalker to search text nodes
-    const root = scope || document.body;
-    const walker = document.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-        null
-    );
+    const fullSelector = {
+        type: 'TextQuoteSelector',
+        exact: anchor.exact,
+        prefix: anchor.prefix,
+        suffix: anchor.suffix,
+    };
 
-    let node: Text | null;
-    while ((node = walker.nextNode() as Text | null)) {
-        const text = node.textContent || '';
+    const exactSelector = {
+        type: 'TextQuoteSelector',
+        exact: anchor.exact,
+    };
 
-        // Clean text for matching
-        const cleanText = text.replace(/\s+/g, ' ');
-        const index = cleanText.indexOf(anchor.exact);
-
-        if (index !== -1) {
-            // Verify context if available
-            const parent = node.parentElement;
-            if (parent) {
-                const parentText = parent.textContent || '';
-                const cleanParentText = parentText.replace(/\s+/g, ' ');
-
-                // Check prefix and suffix for disambiguation
-                if (anchor.prefix || anchor.suffix) {
-                    const pIndex = cleanParentText.indexOf(anchor.exact);
-                    if (pIndex === -1) continue;
-
-                    const beforeText = cleanParentText.slice(0, pIndex);
-                    const afterText = cleanParentText.slice(pIndex + anchor.exact.length);
-
-                    // Use loose matching for context (trim)
-                    if (anchor.prefix && !beforeText.trim().endsWith(anchor.prefix.trim())) {
-                        continue;
-                    }
-                    if (anchor.suffix && !afterText.trim().startsWith(anchor.suffix.trim())) {
-                        continue;
-                    }
-                }
-
-                // Found match! Create range
-                const range = document.createRange();
-                // We need to map the clean index back to the original text index
-                // This is tricky if there are multiple spaces. 
-                // For now, let's try strict matching on the node content first.
-
-                const strictIndex = text.indexOf(anchor.exact);
-                if (strictIndex !== -1) {
-                    range.setStart(node, strictIndex);
-                    range.setEnd(node, strictIndex + anchor.exact.length);
-                    return range;
-                }
-
-                // Fallback: simple text match in the node
-                // Warning: whitespace normalization might make precise highlighting tricky
-                // But highlighting the parent element is a safe fallback implemented in findAnchoredElement
-            }
+    const matchSelector = async (selector: { type: 'TextQuoteSelector'; exact: string; prefix?: string; suffix?: string }, scopeNode: Element | Document): Promise<Range | null> => {
+        try {
+            const matches = createTextQuoteSelectorMatcher(selector)(scopeNode);
+            const result = await matches.next();
+            return result.done ? null : result.value;
+        } catch (error) {
+            console.warn('[Page Pins] Failed to match text quote:', error);
+            return null;
         }
+    };
+
+    const primaryScope = scope || document.body;
+
+    let range = await matchSelector(fullSelector, primaryScope);
+    if (range) return range;
+
+    range = await matchSelector(exactSelector, primaryScope);
+    if (range) return range;
+
+    if (scope && scope !== document.body) {
+        range = await matchSelector(fullSelector, document.body);
+        if (range) return range;
+
+        range = await matchSelector(exactSelector, document.body);
+        if (range) return range;
     }
+
     return null;
 }
 
@@ -219,74 +193,34 @@ function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element): Range | null
  * Find an element on the page matching the TextQuoteAnchor
  * Returns the text node's parent element, or the image element
  */
-export function findAnchoredElement(anchor: TextQuoteAnchor, scope?: Element): Element | null {
-    if (!anchor || !anchor.exact) {
-        return null;
-    }
+export async function findAnchoredElement(anchor: TextQuoteAnchor, scope?: Element): Promise<Element | null> {
+    if (!anchor || !anchor.exact) return null;
 
-    // Handle image anchors specially
+    // Handle image anchors
     if (anchor.exact.startsWith('[IMG:')) {
         const imgIdentifier = anchor.exact.slice(5, -1);
-        const root = scope || document;
-        const images = root.querySelectorAll('img');
-        for (const img of images) {
-            if (img.alt === imgIdentifier || img.src.includes(imgIdentifier)) {
-                return img;
+        const searchRoots: (Element | Document)[] = [scope || document];
+        if (scope && scope !== document.body) {
+            searchRoots.push(document);
+        }
+
+        for (const root of searchRoots) {
+            const images = root.querySelectorAll('img');
+            for (const img of images) {
+                if (img.alt === imgIdentifier || img.src.includes(imgIdentifier)) {
+                    return img;
+                }
             }
         }
+
         return null;
     }
 
-    // Attempt to find specific range within scope
-    const range = findAnchorRange(anchor, scope);
-    if (range) {
-        return range.commonAncestorContainer instanceof Element
-            ? range.commonAncestorContainer
-            : range.commonAncestorContainer.parentElement;
-    }
+    const range = await findAnchorRange(anchor, scope);
+    if (!range) return null;
 
-    // Fallback: use legacy strict text matching
-    // Create a TreeWalker to search text nodes
-    const root = scope || document.body;
-    const walker = document.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-        null
-    );
-
-    let node: Text | null;
-    while ((node = walker.nextNode() as Text | null)) {
-        const text = node.textContent || '';
-
-        // Check if this text node contains our anchor
-        if (text.includes(anchor.exact)) {
-            // Verify context if available
-            const parent = node.parentElement;
-            if (parent) {
-                const parentText = parent.textContent || '';
-
-                // Check prefix and suffix for disambiguation
-                if (anchor.prefix || anchor.suffix) {
-                    const index = parentText.indexOf(anchor.exact);
-                    if (index === -1) continue;
-
-                    const beforeText = parentText.slice(0, index);
-                    const afterText = parentText.slice(index + anchor.exact.length);
-
-                    if (anchor.prefix && !beforeText.endsWith(anchor.prefix)) {
-                        continue;
-                    }
-                    if (anchor.suffix && !afterText.startsWith(anchor.suffix)) {
-                        continue;
-                    }
-                }
-
-                return parent;
-            }
-        }
-    }
-
-    return null;
+    const container = range.commonAncestorContainer;
+    return container instanceof Element ? container : container.parentElement;
 }
 
 /**
@@ -295,15 +229,19 @@ export function findAnchoredElement(anchor: TextQuoteAnchor, scope?: Element): E
 export function generateElementPinLabel(element: Element | null, scrollPercent: number, anchor?: TextQuoteAnchor): string {
     // Priority 1: Use anchor text (user selection)
     if (anchor && anchor.exact && !anchor.exact.startsWith('[IMG:')) {
-        const cleaned = anchor.exact;
-        return cleaned.length <= 15 ? cleaned : cleaned.slice(0, 15) + '…';
+        const cleaned = anchor.exact.replace(/\s+/g, ' ').trim();
+        if (cleaned) {
+            return cleaned.length <= MAX_LABEL_LENGTH
+                ? cleaned
+                : cleaned.slice(0, MAX_LABEL_LENGTH) + '…';
+        }
     }
 
     // Priority 2: Use element text
     if (element) {
         const text = getElementText(element);
         if (text) {
-            const cleaned = text.slice(0, 15);
+            const cleaned = text.slice(0, MAX_LABEL_LENGTH);
             return cleaned.length < text.length ? cleaned + '…' : cleaned;
         }
 
@@ -361,25 +299,50 @@ function getElementSelector(element: Element): string | null {
 /**
  * Create an Element Pin for a clicked element or selection
  */
-export function createElementPin(element: Element): Pin {
+export async function createElementPin(element: Element, rangeHint?: Range | null): Promise<Pin> {
     const container = findScrollContainer();
     const { scrollY } = getScrollPosition(container);
     const percent = calculateScrollPercent(container);
 
-    // Check for user selection first
     const selection = window.getSelection();
-    let anchor: TextQuoteAnchor | null = null;
+    const rawSelectionRange = selection && !selection.isCollapsed
+        ? selection.getRangeAt(0).cloneRange()
+        : null;
 
-    if (selection && !selection.isCollapsed) {
-        // Use selection
-        const range = selection.getRangeAt(0);
-        anchor = createAnchorFromRange(range);
-        selection.removeAllRanges(); // Clear selection after Pin creation
+    const selectionContainer = rawSelectionRange?.commonAncestorContainer;
+    const selectionInElement = selectionContainer
+        ? (selectionContainer instanceof Element
+            ? element.contains(selectionContainer)
+            : selectionContainer.parentElement
+                ? element.contains(selectionContainer.parentElement)
+                : false)
+        : false;
+
+    const selectionRange = selectionInElement ? rawSelectionRange : null;
+
+    if (selectionRange) {
+        selection.removeAllRanges();
     }
 
-    // Fallback to clicked element's full text
+    let anchor: TextQuoteAnchor | null = null;
+    let anchorRange: Range | null = selectionRange || rangeHint || null;
+
+    if (anchorRange && anchorRange.collapsed) {
+        anchorRange = expandCollapsedRange(anchorRange);
+    }
+
+    if (!anchorRange || anchorRange.toString().trim() === '') {
+        anchorRange = createRangeFromElement(element);
+    }
+
+    if (isImageElement(element)) {
+        anchor = createImageAnchor(element);
+    } else {
+        anchor = await createAnchorFromRange(anchorRange);
+    }
+
     if (!anchor) {
-        anchor = createTextQuoteAnchor(element);
+        throw new Error('No text anchor available for this element');
     }
 
     const defaultLabel = generateElementPinLabel(element, percent, anchor || undefined);
@@ -390,21 +353,15 @@ export function createElementPin(element: Element): Pin {
         containerSelector = getElementSelector(container);
     }
 
-    // Get exact element selector for robustness (Step 3 refinement)
-    // If we have a selection, use the common ancestor element
-    // Otherwise use the clicked element
-    let targetElement = element;
+    // Determine selector anchor element for scoped matching
+    const rangeForSelector = selectionRange || anchorRange;
+    const anchorElement = rangeForSelector
+        ? (rangeForSelector.commonAncestorContainer instanceof Element
+            ? rangeForSelector.commonAncestorContainer
+            : rangeForSelector.commonAncestorContainer.parentElement)
+        : element;
 
-    // If anchor was created from range, try to find the specific element it belongs to
-    // We can't access 'range' here directly if it was cleared, but createAnchorFromRange doesn't return the element
-    // So distinct logic: re-evaluate selection context just for selector
-    if (selection && !selection.isCollapsed) {
-        const range = selection.getRangeAt(0);
-        const common = range.commonAncestorContainer;
-        targetElement = (common instanceof Element) ? common : (common.parentElement || element);
-    }
-
-    const textElementSelector = getElementSelector(targetElement);
+    const textElementSelector = anchorElement ? getElementSelector(anchorElement) : null;
 
     return {
         id: generatePinId(),
@@ -417,78 +374,60 @@ export function createElementPin(element: Element): Pin {
         createdAt: Date.now(),
         isInvalid: false,
         containerSelector,
-        textElementSelector, // Store exact DOM path
+        textElementSelector,
     };
 }
 
 /**
- * Highlight an element or text match temporarily
+ * Highlight a text range temporarily
  */
-/**
- * Highlight an element or text match temporarily
- */
-export function highlightElement(element: Element, duration: number = 2000, anchor?: TextQuoteAnchor | null, retryCount = 0, scope?: Element): void {
-    // Try to highlight exact range first if anchor provided
-    if (anchor && !anchor.exact.startsWith('[IMG:')) {
-        const range = findAnchorRange(anchor, scope);
-        if (range) {
-            // Force reflow to ensure rects are up to date
-            void (element as HTMLElement).offsetHeight;
+export function highlightRange(range: Range, duration: number = 2000): void {
+    const rects = range.getClientRects();
+    if (rects.length === 0) return;
 
-            const rects = range.getClientRects();
+    const overlays: HTMLElement[] = [];
 
-            // If no rects yet (maybe simply not rendered), retry a few times
-            if (rects.length === 0 && retryCount < 5) {
-                setTimeout(() => highlightElement(element, duration, anchor, retryCount + 1, scope), 100);
-                return;
-            }
+    for (let i = 0; i < rects.length; i++) {
+        const rect = rects[i];
+        if (rect.width === 0 || rect.height === 0) continue;
 
-            const overlays: HTMLElement[] = [];
+        const overlay = document.createElement('div');
+        overlay.style.position = 'fixed';
+        overlay.style.left = `${rect.left}px`;
+        overlay.style.top = `${rect.top}px`;
+        overlay.style.width = `${rect.width}px`;
+        overlay.style.height = `${rect.height}px`;
+        overlay.style.backgroundColor = 'rgba(255, 235, 59, 0.4)';
+        overlay.style.pointerEvents = 'none';
+        overlay.style.zIndex = '2147483647';
+        overlay.style.transition = 'opacity 0.3s ease';
 
-            for (let i = 0; i < rects.length; i++) {
-                const rect = rects[i];
-                if (rect.width === 0 || rect.height === 0) continue;
-
-                const overlay = document.createElement('div');
-                overlay.style.position = 'fixed';
-                overlay.style.left = `${rect.left}px`;
-                overlay.style.top = `${rect.top}px`;
-                overlay.style.width = `${rect.width}px`;
-                overlay.style.height = `${rect.height}px`;
-                overlay.style.backgroundColor = 'rgba(255, 235, 59, 0.4)'; // Yellow highlight
-                overlay.style.pointerEvents = 'none';
-                overlay.style.zIndex = '2147483647';
-                overlay.style.transition = 'opacity 0.3s ease';
-
-                document.body.appendChild(overlay);
-                overlays.push(overlay);
-            }
-
-            if (overlays.length > 0) {
-                // Fade out
-                setTimeout(() => {
-                    overlays.forEach(o => o.style.opacity = '0');
-                    setTimeout(() => {
-                        overlays.forEach(o => o.remove());
-                    }, 300);
-                }, duration);
-
-                return;
-            }
-        }
+        document.body.appendChild(overlay);
+        overlays.push(overlay);
     }
 
-    // Fallback to element highlight
+    if (overlays.length === 0) return;
+
+    setTimeout(() => {
+        overlays.forEach(o => o.style.opacity = '0');
+        setTimeout(() => {
+            overlays.forEach(o => o.remove());
+        }, 300);
+    }, duration);
+}
+
+/**
+ * Highlight an element temporarily (fallback)
+ */
+export function highlightElement(element: Element, duration: number = 2000): void {
     const originalOutline = (element as HTMLElement).style.outline;
     const originalBackground = (element as HTMLElement).style.backgroundColor;
     const originalTransition = (element as HTMLElement).style.transition;
 
-    // Apply highlight
     (element as HTMLElement).style.transition = 'background-color 0.3s ease, outline 0.3s ease';
     (element as HTMLElement).style.outline = '2px solid #007bff';
     (element as HTMLElement).style.backgroundColor = 'rgba(0, 123, 255, 0.1)';
 
-    // Fade out and restore
     setTimeout(() => {
         (element as HTMLElement).style.backgroundColor = 'rgba(0, 123, 255, 0)';
         (element as HTMLElement).style.outline = 'transparent';
@@ -502,16 +441,13 @@ export function highlightElement(element: Element, duration: number = 2000, anch
 }
 
 /**
- * Scroll to an element smoothly
+ * Scroll to a text range smoothly
  */
-/**
- * Scroll to an element smoothly and return promise when done
- */
-export function scrollToElement(element: Element, container: Element | Window): Promise<void> {
-    const rect = element.getBoundingClientRect();
+export function scrollToRange(range: Range, container: Element | Window): Promise<void> {
+    const rect = range.getBoundingClientRect();
 
     if (container === window) {
-        const scrollY = window.scrollY + rect.top - 100; // 100px offset from top
+        const scrollY = window.scrollY + rect.top - 100;
         window.scrollTo({ top: scrollY, behavior: 'smooth' });
     } else {
         const containerEl = container as Element;
@@ -520,6 +456,24 @@ export function scrollToElement(element: Element, container: Element | Window): 
         containerEl.scrollTo({ top: scrollTop, behavior: 'smooth' });
     }
 
-    // Wait for smooth scroll to finish (approximate)
+    return new Promise(resolve => setTimeout(resolve, 600));
+}
+
+/**
+ * Scroll to an element smoothly
+ */
+export function scrollToElement(element: Element, container: Element | Window): Promise<void> {
+    const rect = element.getBoundingClientRect();
+
+    if (container === window) {
+        const scrollY = window.scrollY + rect.top - 100;
+        window.scrollTo({ top: scrollY, behavior: 'smooth' });
+    } else {
+        const containerEl = container as Element;
+        const containerRect = containerEl.getBoundingClientRect();
+        const scrollTop = containerEl.scrollTop + rect.top - containerRect.top - 100;
+        containerEl.scrollTo({ top: scrollTop, behavior: 'smooth' });
+    }
+
     return new Promise(resolve => setTimeout(resolve, 600));
 }

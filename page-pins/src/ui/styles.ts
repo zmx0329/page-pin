@@ -37,6 +37,21 @@ export const topBarStyles = `
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   }
 
+  .topbar-left {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .topbar-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
   /* Dark mode */
   @media (prefers-color-scheme: dark) {
     .topbar {

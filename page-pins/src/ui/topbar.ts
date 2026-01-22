@@ -31,23 +31,27 @@ function createTopBarHTML(): string {
     <style>${topBarStyles}</style>
     
     <div class="topbar" id="topbar">
-      <button class="add-pin-btn" id="add-pin-btn">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        Pin
-      </button>
-      
-      <input 
-        type="text" 
-        class="search-input" 
-        id="search-input" 
-        placeholder="查找定位..."
-      />
-      
-      <div class="pin-list" id="pin-list">
-        <span class="empty-hint">暂无 Pin，点击 Pin 添加</span>
+      <div class="topbar-left">
+        <div class="pin-list" id="pin-list">
+          <span class="empty-hint">暂无 Pin，点击 Pin 添加</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <input 
+          type="text" 
+          class="search-input" 
+          id="search-input" 
+          placeholder="查找定位..."
+        />
+
+        <button class="add-pin-btn" id="add-pin-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          Pin
+        </button>
       </div>
     </div>
     

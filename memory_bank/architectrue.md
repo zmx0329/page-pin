@@ -12,6 +12,9 @@ page-pins/
 ├── src/                       # 源代码
 │   ├── content.ts             # Content Script 入口
 │   ├── background.ts          # Service Worker
+│   ├── lib/                   # 核心库
+│   │   ├── types.ts           # Pin 类型定义和滚动容器工具
+│   │   └── storage.ts         # chrome.storage.local 封装
 │   └── ui/                    # UI 组件
 │       ├── topbar.ts          # TopBar 组件
 │       └── styles.ts          # 样式定义
@@ -41,17 +44,37 @@ Service Worker，处理扩展级别的事件。
 - 监听键盘快捷键命令
 - 将命令转发给当前活动页面的 Content Script
 
+### src/lib/types.ts
+Pin 类型定义和滚动容器工具函数。
+- `Pin` 接口：定义 Pin 数据结构（id、label、scrollY、containerSelector 等）
+- `PinStore` 接口：定义存储结构
+- `findScrollContainer()`：自动检测页面真正的滚动容器（支持 SPA）
+- `getScrollPosition()`：获取容器滚动位置
+- `scrollContainer()`：滚动指定容器
+- `createPagePin()`：创建 Page Pin 工厂函数
+
+### src/lib/storage.ts
+chrome.storage.local 封装，提供 CRUD 操作。
+- `getPinsForCurrentUrl()`：获取当前 URL 的所有 Pin
+- `addPin()`：添加新 Pin
+- `updatePin()`：更新 Pin（重命名）
+- `deletePin()`：删除 Pin
+- 按 URL（去除 hash）分组存储
+
 ### src/ui/topbar.ts
 TopBar 组件类，管理顶部固定栏 UI。
 - 使用 Shadow DOM（`mode: 'closed'`）隔离样式
-- 包含「+ Pin」按钮、搜索输入框、Pin 列表区域
+- 包含「Pin」按钮、搜索输入框、Pin 列表区域
 - 支持折叠/展开
-- 处理用户交互事件
+- Pin 列表渲染和交互
+- Pin 重命名（创建后立即编辑、双击编辑）
+- Pin 导航（自动识别正确的滚动容器）
 
 ### src/ui/styles.ts
 TopBar 的 CSS 样式字符串。
 - 支持亮色/暗色主题（`@media prefers-color-scheme`）
 - 完全在 Shadow DOM 内部，不污染宿主页面
+- 包含 Pin 项、删除按钮、编辑输入框样式
 
 ### build.js
 esbuild 构建脚本。
@@ -82,6 +105,21 @@ esbuild 构建脚本。
 **原因**：简单、快速、原生支持 TypeScript。
 **优势**：相比 Webpack 配置更简单，构建速度更快。
 
+### 5. SPA 滚动容器检测（Step 2 新增）
+**原因**：飞书等 SPA 应用使用内部 div 作为滚动容器，`window.scrollY` 始终为 0。
+**实现**：
+- `findScrollContainer()` 遍历 DOM 寻找真正的滚动元素
+- 优先检查常见的滚动容器选择器
+- 记录容器的 CSS 选择器以便后续导航
+- 导航时使用 `getContainerFromSelector()` 还原容器
+
+### 6. 内联编辑（Step 2 新增）
+**原因**：需求要求创建后立即可编辑，提升用户体验。
+**实现**：
+- 使用 `editingPinId` 状态追踪当前编辑的 Pin
+- 渲染时根据状态切换显示 `<span>` 或 `<input>`
+- 支持 Enter/Esc/Blur 等操作
+
 ---
 
 ## 数据流
@@ -89,8 +127,19 @@ esbuild 构建脚本。
 ```
 用户操作
     │
-    ├──[点击 + Pin 按钮]──► TopBar.handleAddPin() ──► Console 日志（Step 1）
-    │                                               └► 创建 Pin（Step 2 实现）
+    ├──[点击 Pin 按钮]──► TopBar.handleAddPin()
+    │                         │
+    │                         ├── findScrollContainer()  检测滚动容器
+    │                         ├── createPagePin()        创建 Pin 对象 
+    │                         ├── addPin()               存储到 chrome.storage
+    │                         └── renderPinList(pin.id)  渲染并立即编辑
+    │
+    ├──[点击 Pin 项]──► navigateToPin()
+    │                      │
+    │                      ├── getContainerFromSelector()  获取滚动容器
+    │                      └── scrollContainer()           平滑滚动
+    │
+    ├──[双击 Pin 标签]──► startRename() ──► renderPinList()
     │
     └──[键盘快捷键]──► background.ts ──► chrome.tabs.sendMessage
                                               │
@@ -107,8 +156,8 @@ esbuild 构建脚本。
 
 | 步骤 | 将添加的模块 |
 |-----|------------|
-| Step 2 | `src/lib/pin-manager.ts` - Pin CRUD 和存储 |
+| Step 3 | Element Pin（Alt+点击创建，基于元素锚点） |
 | Step 3 | `src/lib/anchor.ts` - 元素锚定（Apache Annotator） |
 | Step 5 | `src/lib/chunker.ts` - 页面分块 |
 | Step 5 | `src/lib/search.ts` - 搜索逻辑 |
-| Step 6 | 语义搜索相关模块 |
+| Step 6 | 语义搜索相关模块（Transformers.js） |

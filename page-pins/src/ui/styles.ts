@@ -245,4 +245,133 @@ export const topBarStyles = `
       color: #777;
     }
   }
+
+  .pin-label {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pin-delete {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #999;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.2s ease, background-color 0.2s ease;
+  }
+
+  .pin-item:hover .pin-delete {
+    opacity: 1;
+  }
+
+  .pin-delete:hover {
+    background-color: rgba(255, 0, 0, 0.2);
+    color: #ff4444;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .pin-delete {
+      color: #888;
+    }
+    .pin-delete:hover {
+      background-color: rgba(255, 100, 100, 0.2);
+      color: #ff6666;
+    }
+  }
+
+  .pin-item.editing {
+    background-color: #fff;
+    border: 1px solid #007bff;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .pin-item.editing {
+      background-color: #2a2a2a;
+      border-color: #0a84ff;
+    }
+  }
+
+  .pin-input {
+    width: 100px;
+    height: 22px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 3px;
+    font-size: 12px;
+    background: transparent;
+    color: inherit;
+    outline: none;
+  }
+
+  .pin-input::selection {
+    background-color: #007bff;
+    color: white;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .pin-input::selection {
+      background-color: #0a84ff;
+    }
+  }
+
+  .pin-item.invalid {
+    opacity: 0.6;
+    background-color: #ffe6e6;
+    border: 1px solid #ffcccc;
+  }
+
+  .pin-item.invalid .pin-label {
+    text-decoration: line-through;
+    color: #cc0000;
+  }
+  
+  @media (prefers-color-scheme: dark) {
+    .pin-item.invalid {
+      background-color: #4a2a2a;
+      border-color: #6a3a3a;
+    }
+    .pin-item.invalid .pin-label {
+      color: #ff6666;
+    }
+  }
+
+  .pin-rebind {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #999;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+  }
+
+  .pin-rebind:hover {
+    background-color: rgba(0, 123, 255, 0.2);
+    color: #007bff;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .pin-rebind {
+      color: #888;
+    }
+    .pin-rebind:hover {
+      background-color: rgba(10, 132, 255, 0.2);
+      color: #0a84ff;
+    }
+  }
 `;

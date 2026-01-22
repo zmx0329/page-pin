@@ -1,0 +1,264 @@
+/**
+ * Pin Types and Data Structures
+ * Defines the core types for Pin management
+ */
+
+/**
+ * Type of Pin
+ * - 'page': Page Pin based on scroll position
+ * - 'element': Element Pin based on DOM anchor (implemented in Step 3)
+ */
+export type PinType = 'page' | 'element';
+
+/**
+ * TextQuoteAnchor for Element Pin (W3C Web Annotation standard)
+ * Used for robust element anchoring
+ */
+export interface TextQuoteAnchor {
+    /** The exact text content */
+    exact: string;
+    /** Text before the target (for disambiguation) */
+    prefix?: string;
+    /** Text after the target (for disambiguation) */
+    suffix?: string;
+}
+
+/**
+ * Pin data structure
+ */
+export interface Pin {
+    /** Unique identifier */
+    id: string;
+    /** User-defined or auto-generated label */
+    label: string;
+    /** Auto-generated default label (used when user clears the name) */
+    defaultLabel: string;
+    /** Type of pin */
+    type: PinType;
+    /** Text quote anchor for Element Pin (null for Page Pin) */
+    anchor: TextQuoteAnchor | null;
+    /** Scroll Y position when pin was created */
+    scrollY: number;
+    /** Page scroll percentage (0-100) */
+    percent: number;
+    /** Creation timestamp */
+    createdAt: number;
+    /** Whether the anchor is invalid (for Element Pin) */
+    isInvalid: boolean;
+    /** CSS selector for the scroll container (for SPA apps) */
+    containerSelector?: string | null;
+}
+
+/**
+ * Storage structure for pins
+ * Keyed by URL (without hash)
+ */
+export interface PinStore {
+    /** Data version for future migrations */
+    version: number;
+    /** Pins grouped by URL */
+    pins: Record<string, Pin[]>;
+}
+
+/**
+ * Current storage version
+ */
+export const STORAGE_VERSION = 1;
+
+/**
+ * Generate a unique ID for a new pin
+ */
+export function generatePinId(): string {
+    return `pin_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+}
+
+/**
+ * Get the normalized URL (without hash) for storage key
+ */
+export function getNormalizedUrl(url: string = window.location.href): string {
+    const urlObj = new URL(url);
+    urlObj.hash = '';
+    return urlObj.href;
+}
+
+/**
+ * Find the actual scrolling container
+ * Some SPAs (like Feishu) use an inner div as the scroll container
+ */
+export function findScrollContainer(): Element | Window {
+    // First check common SPA scroll container patterns
+    const commonSelectors = [
+        '[data-scroll-container]',
+        '.scroll-container',
+        '.main-content',
+        'main',
+        '[role="main"]',
+        '.content-wrapper',
+    ];
+
+    for (const selector of commonSelectors) {
+        const el = document.querySelector(selector);
+        if (el && el.scrollHeight > el.clientHeight + 10) {
+            return el;
+        }
+    }
+
+    // Look for the element with the largest scrollable area
+    let bestContainer: Element | null = null;
+    let bestScrollArea = 0;
+
+    const checkElement = (el: Element) => {
+        const style = window.getComputedStyle(el);
+        const overflowY = style.overflowY;
+
+        if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+            const scrollableHeight = el.scrollHeight - el.clientHeight;
+            if (scrollableHeight > 50 && scrollableHeight > bestScrollArea) {
+                bestScrollArea = scrollableHeight;
+                bestContainer = el;
+            }
+        }
+    };
+
+    // Check body and its direct children first
+    checkElement(document.body);
+    document.body.childNodes.forEach(node => {
+        if (node instanceof Element) checkElement(node);
+    });
+
+    // If found a good container, use it
+    if (bestContainer && bestScrollArea > 100) {
+        return bestContainer;
+    }
+
+    // Fallback: check if window itself is scrollable
+    if (document.documentElement.scrollHeight > window.innerHeight + 10) {
+        return window;
+    }
+
+    // Last resort: find any scrollable element
+    const allElements = document.querySelectorAll('*');
+    for (const el of allElements) {
+        const style = window.getComputedStyle(el);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 50) {
+            return el;
+        }
+    }
+
+    return window;
+}
+
+/**
+ * Get a CSS selector for an element
+ */
+function getElementSelector(el: Element): string | null {
+    if (el.id) {
+        return `#${el.id}`;
+    }
+
+    // Try to build a unique selector
+    const tagName = el.tagName.toLowerCase();
+    const classes = Array.from(el.classList).slice(0, 2).join('.');
+
+    if (classes) {
+        const selector = `${tagName}.${classes}`;
+        // Verify it's unique
+        if (document.querySelectorAll(selector).length === 1) {
+            return selector;
+        }
+    }
+
+    // Try nth-child
+    const parent = el.parentElement;
+    if (parent) {
+        const siblings = Array.from(parent.children);
+        const index = siblings.indexOf(el) + 1;
+        return `${tagName}:nth-child(${index})`;
+    }
+
+    return null;
+}
+
+/**
+ * Get scroll position from a container
+ */
+export function getScrollPosition(container: Element | Window): { scrollY: number; scrollHeight: number; clientHeight: number } {
+    if (container === window) {
+        return {
+            scrollY: window.scrollY,
+            scrollHeight: document.documentElement.scrollHeight,
+            clientHeight: window.innerHeight,
+        };
+    } else {
+        const el = container as Element;
+        return {
+            scrollY: el.scrollTop,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+        };
+    }
+}
+
+/**
+ * Scroll a container to a position
+ */
+export function scrollContainer(container: Element | Window, scrollY: number): void {
+    if (container === window) {
+        window.scrollTo({ top: scrollY, behavior: 'smooth' });
+    } else {
+        (container as Element).scrollTo({ top: scrollY, behavior: 'smooth' });
+    }
+}
+
+/**
+ * Get scroll container from a pin's stored selector
+ */
+export function getContainerFromSelector(selector: string | null | undefined): Element | Window {
+    if (!selector) return window;
+
+    const el = document.querySelector(selector);
+    return el || window;
+}
+
+/**
+ * Calculate scroll percentage from a container
+ */
+export function calculateScrollPercent(container?: Element | Window): number {
+    const target = container || findScrollContainer();
+    const { scrollY, scrollHeight, clientHeight } = getScrollPosition(target);
+
+    const maxScroll = scrollHeight - clientHeight;
+    if (maxScroll <= 10) return 0;
+
+    return Math.round((scrollY / maxScroll) * 100);
+}
+
+/**
+ * Create a Page Pin at current scroll position
+ */
+export function createPagePin(): Pin {
+    const container = findScrollContainer();
+    const { scrollY } = getScrollPosition(container);
+    const percent = calculateScrollPercent(container);
+    const defaultLabel = `Page ${percent}%`;
+
+    // Store the container selector for later navigation
+    let containerSelector: string | null = null;
+    if (container !== window && container instanceof Element) {
+        containerSelector = getElementSelector(container);
+    }
+
+    return {
+        id: generatePinId(),
+        label: defaultLabel,
+        defaultLabel,
+        type: 'page',
+        anchor: null,
+        scrollY,
+        percent,
+        createdAt: Date.now(),
+        isInvalid: false,
+        containerSelector,
+    };
+}

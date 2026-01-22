@@ -7,7 +7,11 @@
     "dev": "node build.js --watch"
   },
   "devDependencies": {
-    "typescript": "^5.3.3",
-    "esbuild": "^0.20.0"
+    "esbuild": "^0.20.0",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "@apache-annotator/dom": "^0.2.0",
+    "@apache-annotator/selector": "^0.2.0"
   }
 }

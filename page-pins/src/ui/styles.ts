@@ -425,4 +425,137 @@ export const topBarStyles = `
       background-color: rgba(160, 50, 50, 0.95);
     }
   }
+
+  /* Search Results Dropdown */
+  .search-container {
+    position: relative;
+    flex: 0 0 auto;
+  }
+
+  .search-results {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    min-width: 300px;
+    max-width: 450px;
+    max-height: 400px;
+    margin-top: 4px;
+    overflow-y: auto;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    z-index: 2147483647;
+
+    /* Light mode */
+    background-color: #fff;
+    border: 1px solid #ddd;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .search-results {
+      background-color: #2a2a2a;
+      border-color: #444;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    }
+  }
+
+  .search-result-item {
+    padding: 10px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+    font-size: 13px;
+    line-height: 1.5;
+    transition: background-color 0.15s ease;
+
+    /* Light mode */
+    color: #333;
+  }
+
+  .search-result-item:last-child {
+    border-bottom: none;
+  }
+
+  .search-result-item:hover {
+    background-color: #f5f5f5;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .search-result-item {
+      border-bottom-color: rgba(255, 255, 255, 0.05);
+      color: #e0e0e0;
+    }
+    .search-result-item:hover {
+      background-color: #3a3a3a;
+    }
+  }
+
+  .search-result-highlight {
+    background-color: #fff3cd;
+    color: #856404;
+    padding: 1px 2px;
+    border-radius: 2px;
+    font-weight: 500;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .search-result-highlight {
+      background-color: #5a4a00;
+      color: #ffd700;
+    }
+  }
+
+  .search-no-result {
+    padding: 16px 12px;
+    text-align: center;
+    font-size: 13px;
+    font-style: italic;
+
+    /* Light mode */
+    color: #999;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .search-no-result {
+      color: #777;
+    }
+  }
+
+  .search-result-count {
+    padding: 8px 12px;
+    font-size: 11px;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+
+    /* Light mode */
+    color: #666;
+    background-color: #f9f9f9;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .search-result-count {
+      color: #999;
+      background-color: #252525;
+      border-bottom-color: rgba(255, 255, 255, 0.1);
+    }
+  }
+
+  /* Temporary search highlight on page */
+  .page-pins-search-highlight {
+    background-color: #ffeb3b !important;
+    outline: 2px solid #ff9800 !important;
+    outline-offset: 1px;
+    border-radius: 2px;
+    animation: search-highlight-pulse 0.3s ease-in-out;
+  }
+
+  @keyframes search-highlight-pulse {
+    0% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.02);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
 `;

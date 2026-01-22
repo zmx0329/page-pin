@@ -22,6 +22,8 @@ import {
     scrollToElement,
     scrollToRange
 } from '../lib/anchor';
+import { getPageChunks, TextChunk } from '../lib/chunker';
+import { exactSearch, SearchResult, createMatchRange } from '../lib/search';
 
 /**
  * Creates the top bar HTML structure
@@ -38,12 +40,15 @@ function createTopBarHTML(): string {
       </div>
 
       <div class="topbar-right">
-        <input 
-          type="text" 
-          class="search-input" 
-          id="search-input" 
-          placeholder="查找定位..."
-        />
+        <div class="search-container" id="search-container">
+          <input 
+            type="text" 
+            class="search-input" 
+            id="search-input" 
+            placeholder="查找定位..."
+          />
+          <div class="search-results" id="search-results" style="display: none;"></div>
+        </div>
 
         <button class="add-pin-btn" id="add-pin-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -84,6 +89,13 @@ export class TopBar {
     private pendingSelectionAt: number = 0;
     private readonly pendingSelectionGraceMs: number = 1000;
     private lastAddPinAt: number = 0;
+
+    // Search state
+    private searchResults: SearchResult[] = [];
+    private searchDebounceTimer: number | null = null;
+    private pageChunks: TextChunk[] = [];
+    private chunksInitialized: boolean = false;
+    private currentSearchHighlight: HTMLElement | null = null;
 
     constructor() {
         // Create host element for Shadow DOM
@@ -418,6 +430,9 @@ export class TopBar {
                 document.body.prepend(this.hostElement);
                 console.log('[Page Pins] Top bar mounted successfully');
 
+                // Inject search highlight style to main document
+                this.injectSearchHighlightStyle();
+
                 // Load existing pins for this URL
                 await this.loadPins();
             } else {
@@ -432,6 +447,32 @@ export class TopBar {
         } else {
             doMount();
         }
+    }
+
+    /**
+     * Inject search highlight CSS into the main document
+     */
+    private injectSearchHighlightStyle(): void {
+        if (document.getElementById('page-pins-search-style')) return;
+
+        const style = document.createElement('style');
+        style.id = 'page-pins-search-style';
+        style.textContent = `
+            .page-pins-search-highlight {
+                background-color: #ffeb3b !important;
+                outline: 2px solid #ff9800 !important;
+                outline-offset: 1px;
+                border-radius: 2px;
+                animation: page-pins-search-pulse 0.3s ease-in-out;
+            }
+            
+            @keyframes page-pins-search-pulse {
+                0% { transform: scale(1); }
+                50% { transform: scale(1.01); }
+                100% { transform: scale(1); }
+            }
+        `;
+        document.head.appendChild(style);
     }
 
     /**
@@ -869,9 +910,33 @@ export class TopBar {
         // Search input
         const searchInput = this.shadowRoot.getElementById('search-input') as HTMLInputElement;
         if (searchInput) {
+            // Enter key to search immediately
             searchInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') {
-                    console.log('[Page Pins] Search triggered:', searchInput.value);
+                    e.preventDefault();
+                    this.performSearch(searchInput.value);
+                } else if (e.key === 'Escape') {
+                    this.hideSearchResults();
+                    searchInput.blur();
+                }
+            });
+
+            // Debounced auto-search on input
+            searchInput.addEventListener('input', () => {
+                this.handleSearchInput(searchInput.value);
+            });
+
+            // Hide results on blur (with delay to allow clicking results)
+            searchInput.addEventListener('blur', () => {
+                setTimeout(() => {
+                    this.hideSearchResults();
+                }, 200);
+            });
+
+            // Show results on focus if there's a query
+            searchInput.addEventListener('focus', () => {
+                if (searchInput.value.trim() && this.searchResults.length > 0) {
+                    this.showSearchResults();
                 }
             });
         }
@@ -919,5 +984,312 @@ export class TopBar {
      */
     createPagePin(): void {
         this.handleAddPin(false);
+    }
+
+    // ==================== Search Methods ====================
+
+    /**
+     * Initialize page chunks for searching
+     */
+    private initializeChunks(): void {
+        if (this.chunksInitialized) return;
+
+        try {
+            this.pageChunks = getPageChunks();
+            this.chunksInitialized = true;
+            console.log(`[Page Pins] Initialized ${this.pageChunks.length} text chunks for search`);
+        } catch (error) {
+            console.error('[Page Pins] Failed to initialize chunks:', error);
+            this.pageChunks = [];
+        }
+    }
+
+    /**
+     * Handle search input with debouncing
+     */
+    private handleSearchInput(query: string): void {
+        // Clear existing debounce timer
+        if (this.searchDebounceTimer !== null) {
+            window.clearTimeout(this.searchDebounceTimer);
+        }
+
+        const trimmedQuery = query.trim();
+        if (!trimmedQuery) {
+            this.hideSearchResults();
+            return;
+        }
+
+        // Set debounce timer (300ms as per requirements)
+        this.searchDebounceTimer = window.setTimeout(() => {
+            this.performSearch(query);
+        }, 300);
+    }
+
+    /**
+     * Perform the search
+     */
+    private performSearch(query: string): void {
+        const trimmedQuery = query.trim();
+
+        if (!trimmedQuery) {
+            this.hideSearchResults();
+            return;
+        }
+
+        // Initialize chunks if not done
+        this.initializeChunks();
+
+        // Perform exact search
+        this.searchResults = exactSearch(trimmedQuery, this.pageChunks);
+
+        console.log(`[Page Pins] Search "${trimmedQuery}": found ${this.searchResults.length} results`);
+
+        // Render results
+        this.renderSearchResults(trimmedQuery);
+    }
+
+    /**
+     * Render search results dropdown
+     */
+    private renderSearchResults(query: string): void {
+        const resultsContainer = this.shadowRoot.getElementById('search-results');
+        if (!resultsContainer) return;
+
+        if (this.searchResults.length === 0) {
+            resultsContainer.innerHTML = `
+                <div class="search-no-result">无匹配结果</div>
+            `;
+        } else {
+            const countHtml = `<div class="search-result-count">找到 ${this.searchResults.length} 个结果</div>`;
+
+            const resultsHtml = this.searchResults.slice(0, 50).map((result, index) => {
+                const highlightedSnippet = this.highlightMatches(result.snippet, result.matchRanges);
+                return `
+                    <div class="search-result-item" data-result-index="${index}">
+                        ${highlightedSnippet}
+                    </div>
+                `;
+            }).join('');
+
+            resultsContainer.innerHTML = countHtml + resultsHtml;
+
+            // Add click handlers to results (use mousedown to fire before blur)
+            const resultItems = resultsContainer.querySelectorAll('.search-result-item');
+            resultItems.forEach((item, index) => {
+                item.addEventListener('mousedown', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const result = this.searchResults[index];
+                    if (result) {
+                        this.navigateToSearchResult(result);
+                    }
+                });
+            });
+        }
+
+        this.showSearchResults();
+    }
+
+    /**
+     * Highlight matches in snippet
+     */
+    private highlightMatches(snippet: string, matchRanges: { start: number; end: number }[]): string {
+        if (matchRanges.length === 0) {
+            return this.escapeHtml(snippet);
+        }
+
+        // Sort ranges by start position (descending to avoid index shifting)
+        const sortedRanges = [...matchRanges].sort((a, b) => b.start - a.start);
+
+        let result = snippet;
+        for (const range of sortedRanges) {
+            const before = result.substring(0, range.start);
+            const match = result.substring(range.start, range.end);
+            const after = result.substring(range.end);
+            result = before + `\u0000HIGHLIGHT_START\u0000${match}\u0000HIGHLIGHT_END\u0000` + after;
+        }
+
+        // Escape HTML first, then replace markers
+        result = this.escapeHtml(result);
+        result = result.replace(/\u0000HIGHLIGHT_START\u0000/g, '<span class="search-result-highlight">');
+        result = result.replace(/\u0000HIGHLIGHT_END\u0000/g, '</span>');
+
+        return result;
+    }
+
+    /**
+     * Show search results dropdown
+     */
+    private showSearchResults(): void {
+        const resultsContainer = this.shadowRoot.getElementById('search-results');
+        if (resultsContainer) {
+            resultsContainer.style.display = 'block';
+        }
+    }
+
+    /**
+     * Hide search results dropdown
+     */
+    private hideSearchResults(): void {
+        const resultsContainer = this.shadowRoot.getElementById('search-results');
+        if (resultsContainer) {
+            resultsContainer.style.display = 'none';
+        }
+
+        // Clear highlight
+        this.clearSearchHighlight();
+    }
+
+    /**
+     * Navigate to a search result
+     */
+    private navigateToSearchResult(result: SearchResult): void {
+        console.log('[Page Pins] Navigating to search result');
+
+        try {
+            const range = result.chunk.range;
+
+            // Check if the range is still valid
+            if (!range.commonAncestorContainer || !document.contains(range.commonAncestorContainer)) {
+                this.showToast('该位置已失效，请重新搜索', 'error');
+                return;
+            }
+
+            // Get the element containing the result
+            const element = result.chunk.element;
+
+            // Check if element still exists in DOM
+            if (!document.contains(element)) {
+                this.showToast('该位置已失效，请重新搜索', 'error');
+                return;
+            }
+
+            // Use scrollIntoView for more reliable scrolling (works with any scroll container)
+            element.scrollIntoView({
+                behavior: 'smooth',
+                block: 'center',
+                inline: 'nearest'
+            });
+
+            // Highlight the matched keyword text
+            this.highlightSearchKeyword(result);
+
+            // Hide results dropdown after a brief delay
+            setTimeout(() => {
+                this.hideSearchResults();
+            }, 50);
+
+        } catch (error) {
+            console.error('[Page Pins] Failed to navigate to search result:', error);
+            this.showToast('跳转失败', 'error');
+        }
+    }
+
+    /**
+     * Highlight search target element (fallback)
+     */
+    private highlightSearchTarget(element: Element): void {
+        // Clear previous highlight
+        this.clearSearchHighlight();
+
+        if (element instanceof HTMLElement) {
+            // Add highlight class
+            element.classList.add('page-pins-search-highlight');
+            this.currentSearchHighlight = element;
+
+            // Remove highlight after 2 seconds
+            setTimeout(() => {
+                this.clearSearchHighlight();
+            }, 2000);
+        }
+    }
+
+    /**
+     * Highlight the matched keyword text using mark element
+     */
+    private highlightSearchKeyword(result: SearchResult): void {
+        // Clear previous highlight
+        this.clearSearchHighlight();
+
+        try {
+            // Get the search input value as the query
+            const searchInput = this.shadowRoot.getElementById('search-input') as HTMLInputElement;
+            const query = searchInput?.value?.trim();
+
+            if (!query) {
+                this.highlightSearchTarget(result.chunk.element);
+                return;
+            }
+
+            // Create a range for the matched text
+            const matchRange = createMatchRange(result.chunk, result.matchIndex, query.length);
+
+            if (matchRange) {
+                // Use surroundContents to wrap with mark element
+                const mark = document.createElement('mark');
+                mark.className = 'page-pins-search-highlight';
+                mark.style.cssText = 'background-color: #ffeb3b !important; outline: 2px solid #ff9800 !important; outline-offset: 1px; border-radius: 2px; padding: 0 2px;';
+
+                try {
+                    matchRange.surroundContents(mark);
+                    this.currentSearchHighlight = mark;
+
+                    // Remove highlight after 2 seconds
+                    setTimeout(() => {
+                        this.clearSearchHighlight();
+                    }, 2000);
+
+                    return;
+                } catch (e) {
+                    // surroundContents may fail if range crosses element boundaries
+                    console.warn('[Page Pins] Could not wrap text with mark, falling back to element highlight');
+                }
+            }
+
+            // Fallback: highlight the entire element
+            this.highlightSearchTarget(result.chunk.element);
+
+        } catch (error) {
+            console.error('[Page Pins] Failed to highlight keyword:', error);
+            this.highlightSearchTarget(result.chunk.element);
+        }
+    }
+
+    /**
+     * Clear search highlight
+     */
+    private clearSearchHighlight(): void {
+        // Remove mark element if exists
+        if (this.currentSearchHighlight && this.currentSearchHighlight.tagName === 'MARK') {
+            const mark = this.currentSearchHighlight;
+            const parent = mark.parentNode;
+            if (parent) {
+                // Unwrap the mark element (restore original text)
+                while (mark.firstChild) {
+                    parent.insertBefore(mark.firstChild, mark);
+                }
+                parent.removeChild(mark);
+            }
+            this.currentSearchHighlight = null;
+        } else if (this.currentSearchHighlight) {
+            this.currentSearchHighlight.classList.remove('page-pins-search-highlight');
+            this.currentSearchHighlight = null;
+        }
+
+        // Also remove any orphaned highlights
+        document.querySelectorAll('.page-pins-search-highlight').forEach(el => {
+            el.classList.remove('page-pins-search-highlight');
+        });
+
+        // Remove any orphaned mark elements
+        document.querySelectorAll('mark.page-pins-search-highlight').forEach(mark => {
+            const parent = mark.parentNode;
+            if (parent) {
+                while (mark.firstChild) {
+                    parent.insertBefore(mark.firstChild, mark);
+                }
+                parent.removeChild(mark);
+            }
+        });
     }
 }

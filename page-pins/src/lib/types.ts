@@ -21,6 +21,14 @@ export interface TextQuoteAnchor {
     prefix?: string;
     /** Text after the target (for disambiguation) */
     suffix?: string;
+    /** Exact text position within a scope (for precise relocation) */
+    position?: TextPositionAnchor;
+}
+
+export interface TextPositionAnchor {
+    type: 'TextPositionSelector';
+    start: number;
+    end: number;
 }
 
 /**
@@ -83,11 +91,41 @@ export function getNormalizedUrl(url: string = window.location.href): string {
     return urlObj.href;
 }
 
+function isScrollableElement(el: Element): boolean {
+    const style = window.getComputedStyle(el);
+    const overflowY = style.overflowY;
+    if (overflowY !== 'auto' && overflowY !== 'scroll' && overflowY !== 'overlay') {
+        return false;
+    }
+    return el.scrollHeight > el.clientHeight + 10;
+}
+
+function findNearestScrollableAncestor(element: Element | null): Element | null {
+    let current: Element | null = element;
+    while (current && current !== document.body) {
+        if (isScrollableElement(current)) {
+            return current;
+        }
+        current = current.parentElement;
+    }
+
+    if (document.body && isScrollableElement(document.body)) {
+        return document.body;
+    }
+
+    return null;
+}
+
 /**
  * Find the actual scrolling container
  * Some SPAs (like Feishu) use an inner div as the scroll container
  */
 export function findScrollContainer(): Element | Window {
+    // If the window itself scrolls, prefer it.
+    if (document.documentElement.scrollHeight > window.innerHeight + 10) {
+        return window;
+    }
+
     // First check common SPA scroll container patterns
     const commonSelectors = [
         '[data-scroll-container]',
@@ -100,7 +138,7 @@ export function findScrollContainer(): Element | Window {
 
     for (const selector of commonSelectors) {
         const el = document.querySelector(selector);
-        if (el && el.scrollHeight > el.clientHeight + 10) {
+        if (el && isScrollableElement(el)) {
             return el;
         }
     }
@@ -110,10 +148,7 @@ export function findScrollContainer(): Element | Window {
     let bestScrollArea = 0;
 
     const checkElement = (el: Element) => {
-        const style = window.getComputedStyle(el);
-        const overflowY = style.overflowY;
-
-        if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+        if (isScrollableElement(el)) {
             const scrollableHeight = el.scrollHeight - el.clientHeight;
             if (scrollableHeight > 50 && scrollableHeight > bestScrollArea) {
                 bestScrollArea = scrollableHeight;
@@ -122,33 +157,49 @@ export function findScrollContainer(): Element | Window {
         }
     };
 
-    // Check body and its direct children first
-    checkElement(document.body);
-    document.body.childNodes.forEach(node => {
-        if (node instanceof Element) checkElement(node);
-    });
+    if (document.body) {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+        let current = walker.currentNode as Element | null;
+        while (current) {
+            checkElement(current);
+            current = walker.nextNode() as Element | null;
+        }
+    }
 
     // If found a good container, use it
     if (bestContainer && bestScrollArea > 100) {
         return bestContainer;
     }
 
-    // Fallback: check if window itself is scrollable
+    return window;
+}
+
+export function findScrollContainerFromViewport(): Element | Window {
     if (document.documentElement.scrollHeight > window.innerHeight + 10) {
         return window;
     }
 
-    // Last resort: find any scrollable element
-    const allElements = document.querySelectorAll('*');
-    for (const el of allElements) {
-        const style = window.getComputedStyle(el);
-        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-            el.scrollHeight > el.clientHeight + 50) {
-            return el;
-        }
+    const x = Math.floor(window.innerWidth / 2);
+    const y = Math.floor(window.innerHeight / 2);
+    const target = document.elementFromPoint(x, y);
+    const element = target instanceof Element ? target : target?.parentElement || null;
+    const nearest = findNearestScrollableAncestor(element);
+    if (nearest) {
+        return nearest;
     }
 
-    return window;
+    return findScrollContainer();
+}
+
+/**
+ * Find the nearest scroll container for a given element, otherwise fallback to global detection.
+ */
+export function findScrollContainerForElement(element: Element | null): Element | Window {
+    const nearest = findNearestScrollableAncestor(element);
+    if (nearest) {
+        return nearest;
+    }
+    return findScrollContainer();
 }
 
 /**
@@ -236,10 +287,10 @@ export function scrollContainer(container: Element | Window, scrollY: number): v
  * Get scroll container from a pin's stored selector
  */
 export function getContainerFromSelector(selector: string | null | undefined): Element | Window {
-    if (!selector) return window;
+    if (!selector) return findScrollContainerFromViewport();
 
     const el = document.querySelector(selector);
-    return el || window;
+    return el || findScrollContainerFromViewport();
 }
 
 /**
@@ -259,7 +310,7 @@ export function calculateScrollPercent(container?: Element | Window): number {
  * Create a Page Pin at current scroll position
  */
 export function createPagePin(): Pin {
-    const container = findScrollContainer();
+    const container = findScrollContainerFromViewport();
     const { scrollY } = getScrollPosition(container);
     const percent = calculateScrollPercent(container);
     const defaultLabel = `Page ${percent}%`;

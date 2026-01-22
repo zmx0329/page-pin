@@ -4,12 +4,18 @@
  * Based on W3C Web Annotation standard
  */
 
-import { describeTextQuote, createTextQuoteSelectorMatcher } from '@apache-annotator/dom';
-import type { TextQuoteAnchor, Pin } from './types';
-import { generatePinId, getScrollPosition, findScrollContainer, calculateScrollPercent } from './types';
+import {
+    describeTextQuote,
+    createTextQuoteSelectorMatcher,
+    describeTextPosition,
+    createTextPositionSelectorMatcher
+} from '@apache-annotator/dom';
+import type { TextQuoteAnchor, Pin, TextPositionAnchor } from './types';
+import { generatePinId, getScrollPosition, findScrollContainerForElement, calculateScrollPercent } from './types';
 
 const MAX_LABEL_LENGTH = 15;
 const MAX_ANCHOR_RANGE = 32;
+const MAX_MATCH_TEXT_LENGTH = 200;
 
 /**
  * Check if element is an image
@@ -28,6 +34,27 @@ function getElementText(element: Element): string {
 
     const text = element.textContent || '';
     return text.replace(/\s+/g, ' ').trim();
+}
+
+function normalizeText(value: string): string {
+    return value.replace(/\s+/g, ' ').trim();
+}
+
+function rangeMatchesAnchor(range: Range, anchor: TextQuoteAnchor): boolean {
+    const exact = normalizeText(anchor.exact || '');
+    if (!exact) return false;
+    const raw = range.toString();
+    const rangeText = normalizeText(raw);
+    if (!rangeText) return false;
+
+    const shortened = rangeText.length > MAX_MATCH_TEXT_LENGTH
+        ? rangeText.slice(0, MAX_MATCH_TEXT_LENGTH)
+        : rangeText;
+
+    if (shortened === exact) return true;
+    if (shortened.includes(exact)) return true;
+    if (exact.includes(shortened)) return true;
+    return false;
 }
 
 /**
@@ -132,6 +159,21 @@ async function createAnchorFromRange(range: Range | null): Promise<TextQuoteAnch
     }
 }
 
+async function createPositionAnchorFromRange(range: Range | null, scope?: Node | Range): Promise<TextPositionAnchor | null> {
+    if (!range) return null;
+    try {
+        const selector = await describeTextPosition(range, scope);
+        return {
+            type: selector.type,
+            start: selector.start,
+            end: selector.end,
+        };
+    } catch (error) {
+        console.warn('[Page Pins] Failed to describe text position:', error);
+        return null;
+    }
+}
+
 /**
  * Create a range from a clicked element (fallback)
  */
@@ -146,6 +188,11 @@ function createRangeFromElement(element: Element): Range | null {
  */
 export async function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element): Promise<Range | null> {
     if (!anchor || !anchor.exact || anchor.exact.startsWith('[IMG:')) return null;
+
+    if (anchor.position) {
+        const positionMatch = await matchPosition(anchor.position, scope || document.body, anchor);
+        if (positionMatch) return positionMatch;
+    }
 
     const fullSelector = {
         type: 'TextQuoteSelector',
@@ -178,12 +225,128 @@ export async function findAnchorRange(anchor: TextQuoteAnchor, scope?: Element):
     range = await matchSelector(exactSelector, primaryScope);
     if (range) return range;
 
-    if (scope && scope !== document.body) {
-        range = await matchSelector(fullSelector, document.body);
-        if (range) return range;
+    return null;
+}
 
-        range = await matchSelector(exactSelector, document.body);
-        if (range) return range;
+function getRangeScrollTop(range: Range, container: Element | Window | undefined): number | null {
+    const rect = range.getBoundingClientRect();
+    if (!container) {
+        return window.scrollY + rect.top;
+    }
+
+    if (container === window) {
+        return window.scrollY + rect.top;
+    }
+
+    const containerEl = container as Element;
+    const containerRect = containerEl.getBoundingClientRect();
+    return containerEl.scrollTop + rect.top - containerRect.top;
+}
+
+async function collectMatches(
+    selector: { type: 'TextQuoteSelector'; exact: string; prefix?: string; suffix?: string },
+    scopeNode: Element | Document,
+    limit: number = 50
+): Promise<Range[]> {
+    try {
+        const matches = createTextQuoteSelectorMatcher(selector)(scopeNode);
+        const results: Range[] = [];
+        for (let i = 0; i < limit; i += 1) {
+            const result = await matches.next();
+            if (result.done) break;
+            results.push(result.value);
+        }
+        return results;
+    } catch (error) {
+        console.warn('[Page Pins] Failed to match text quote:', error);
+        return [];
+    }
+}
+
+async function matchPosition(selector: TextPositionAnchor, scopeNode: Element | Document, anchor: TextQuoteAnchor): Promise<Range | null> {
+    try {
+        const matches = createTextPositionSelectorMatcher(selector)(scopeNode);
+        const result = await matches.next();
+        if (result.done) return null;
+        const range = result.value;
+        if (rangeMatchesAnchor(range, anchor)) {
+            return range;
+        }
+        return null;
+    } catch (error) {
+        console.warn('[Page Pins] Failed to match text position:', error);
+        return null;
+    }
+}
+
+function pickClosestRange(ranges: Range[], scrollTopHint: number | null, container?: Element | Window): Range | null {
+    if (ranges.length === 0) return null;
+    if (scrollTopHint === null) return ranges[0];
+
+    let bestRange: Range = ranges[0];
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    for (const range of ranges) {
+        const rangeTop = getRangeScrollTop(range, container);
+        if (rangeTop === null) continue;
+        const distance = Math.abs(rangeTop - scrollTopHint);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            bestRange = range;
+        }
+    }
+
+    return bestRange;
+}
+
+/**
+ * Find the best matching range near a stored scroll position.
+ */
+export async function findAnchorRangeNear(
+    anchor: TextQuoteAnchor,
+    scope?: Element,
+    fallbackScope?: Element | Document,
+    scrollTopHint: number | null = null,
+    container?: Element | Window,
+    positionScope?: Element | Document
+): Promise<Range | null> {
+    if (!anchor || !anchor.exact || anchor.exact.startsWith('[IMG:')) return null;
+
+    const fullSelector = {
+        type: 'TextQuoteSelector',
+        exact: anchor.exact,
+        prefix: anchor.prefix,
+        suffix: anchor.suffix,
+    };
+
+    const exactSelector = {
+        type: 'TextQuoteSelector',
+        exact: anchor.exact,
+    };
+
+    const scopes: (Element | Document)[] = [];
+    if (scope) scopes.push(scope);
+    if (fallbackScope && fallbackScope !== scope) scopes.push(fallbackScope);
+    if (scopes.length === 0) scopes.push(document.body);
+
+    if (anchor.position && positionScope) {
+        const positionMatch = await matchPosition(anchor.position, positionScope, anchor);
+        if (positionMatch) return positionMatch;
+    }
+
+    for (const targetScope of scopes) {
+        if (anchor.position) {
+            const positionMatch = await matchPosition(anchor.position, targetScope, anchor);
+            if (positionMatch) return positionMatch;
+        }
+
+        const fullMatches = await collectMatches(fullSelector, targetScope);
+        const fullBest = pickClosestRange(fullMatches, scrollTopHint, container);
+        if (fullBest) return fullBest;
+
+        const exactMatches = await collectMatches(exactSelector, targetScope);
+        const exactBest = pickClosestRange(exactMatches, scrollTopHint, container);
+        if (exactBest) return exactBest;
     }
 
     return null;
@@ -200,9 +363,6 @@ export async function findAnchoredElement(anchor: TextQuoteAnchor, scope?: Eleme
     if (anchor.exact.startsWith('[IMG:')) {
         const imgIdentifier = anchor.exact.slice(5, -1);
         const searchRoots: (Element | Document)[] = [scope || document];
-        if (scope && scope !== document.body) {
-            searchRoots.push(document);
-        }
 
         for (const root of searchRoots) {
             const images = root.querySelectorAll('img');
@@ -300,10 +460,6 @@ function getElementSelector(element: Element): string | null {
  * Create an Element Pin for a clicked element or selection
  */
 export async function createElementPin(element: Element, rangeHint?: Range | null): Promise<Pin> {
-    const container = findScrollContainer();
-    const { scrollY } = getScrollPosition(container);
-    const percent = calculateScrollPercent(container);
-
     const selection = window.getSelection();
     const rawSelectionRange = selection && !selection.isCollapsed
         ? selection.getRangeAt(0).cloneRange()
@@ -323,6 +479,16 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
     if (selectionRange) {
         selection.removeAllRanges();
     }
+
+    const selectionElement = selectionRange
+        ? (selectionRange.commonAncestorContainer instanceof Element
+            ? selectionRange.commonAncestorContainer
+            : selectionRange.commonAncestorContainer.parentElement)
+        : element;
+
+    const container = findScrollContainerForElement(selectionElement || element);
+    const { scrollY } = getScrollPosition(container);
+    const percent = calculateScrollPercent(container);
 
     let anchor: TextQuoteAnchor | null = null;
     let anchorRange: Range | null = selectionRange || rangeHint || null;
@@ -345,14 +511,6 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
         throw new Error('No text anchor available for this element');
     }
 
-    const defaultLabel = generateElementPinLabel(element, percent, anchor || undefined);
-
-    // Get container selector for navigation
-    let containerSelector: string | null = null;
-    if (container !== window && container instanceof Element) {
-        containerSelector = getElementSelector(container);
-    }
-
     // Determine selector anchor element for scoped matching
     const rangeForSelector = selectionRange || anchorRange;
     const anchorElement = rangeForSelector
@@ -360,6 +518,29 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
             ? rangeForSelector.commonAncestorContainer
             : rangeForSelector.commonAncestorContainer.parentElement)
         : element;
+
+    const positionScope = container instanceof Element ? container : document.body;
+    let positionScopeNode: Node | Range | undefined = positionScope;
+    if (rangeForSelector) {
+        const rangeContainer = rangeForSelector.commonAncestorContainer;
+        const rangeElement = rangeContainer instanceof Element ? rangeContainer : rangeContainer.parentElement;
+        if (rangeElement && !positionScope.contains(rangeElement)) {
+            positionScopeNode = document.body;
+        }
+    }
+
+    const position = await createPositionAnchorFromRange(rangeForSelector, positionScopeNode);
+    if (position) {
+        anchor.position = position;
+    }
+
+    const defaultLabel = generateElementPinLabel(element, percent, anchor || undefined);
+
+    // Get container selector for navigation
+    let containerSelector: string | null = null;
+    if (container !== window && container instanceof Element) {
+        containerSelector = getElementSelector(container);
+    }
 
     const textElementSelector = anchorElement ? getElementSelector(anchorElement) : null;
 

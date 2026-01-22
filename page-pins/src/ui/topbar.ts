@@ -8,7 +8,7 @@ import { Pin, createPagePin, getContainerFromSelector, scrollContainer } from '.
 import { getPinsForCurrentUrl, addPin, deletePin, updatePin } from '../lib/storage';
 import {
     createElementPin,
-    findAnchorRange,
+    findAnchorRangeNear,
     findAnchoredElement,
     highlightElement,
     highlightRange,
@@ -68,6 +68,10 @@ export class TopBar {
     private lastHighlightedElement: HTMLElement | null = null;
     private toastTimeout: number | null = null;
     private previousCursor: string | null = null;
+    private pendingSelectionRange: Range | null = null;
+    private pendingSelectionElement: Element | null = null;
+    private pendingSelectionAt: number = 0;
+    private readonly pendingSelectionGraceMs: number = 1000;
 
     constructor() {
         // Create host element for Shadow DOM
@@ -216,6 +220,73 @@ export class TopBar {
             return element.contains(container);
         }
         return container.parentElement ? element.contains(container.parentElement) : false;
+    }
+
+    private getRangeContainerElement(range: Range): Element | null {
+        const container = range.commonAncestorContainer;
+        if (container instanceof Element) {
+            return container;
+        }
+        return container.parentElement;
+    }
+
+    private isElementInTopBar(element: Element): boolean {
+        if (this.hostElement.contains(element)) {
+            return true;
+        }
+        return this.shadowRoot.contains(element);
+    }
+
+    private captureSelectionForPin(): void {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            return;
+        }
+
+        const text = selection.toString().trim();
+        if (!text) {
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            return;
+        }
+
+        const range = selection.getRangeAt(0);
+        const element = this.getRangeContainerElement(range);
+        if (!element || this.isElementInTopBar(element)) {
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            return;
+        }
+
+        this.pendingSelectionRange = range.cloneRange();
+        this.pendingSelectionElement = element;
+        this.pendingSelectionAt = Date.now();
+    }
+
+    private getSelectionContext(): { element: Element; range: Range } | null {
+        if (!this.pendingSelectionRange || !this.pendingSelectionElement) {
+            return null;
+        }
+
+        const selectionAge = Date.now() - this.pendingSelectionAt;
+        if (selectionAge > this.pendingSelectionGraceMs) {
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            return null;
+        }
+
+        if (!document.contains(this.pendingSelectionElement)) {
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            return null;
+        }
+
+        return {
+            element: this.pendingSelectionElement,
+            range: this.pendingSelectionRange.cloneRange()
+        };
     }
 
     private showToast(message: string, tone: 'info' | 'error' = 'info'): void {
@@ -372,15 +443,23 @@ export class TopBar {
         if (!pin.anchor) return false;
 
         const container = getContainerFromSelector(pin.containerSelector);
-        const scope = this.getAnchorScope(pin, container);
+        const range = await this.resolveAnchorRange(pin, container);
 
         if (pin.anchor.exact.startsWith('[IMG:')) {
+            const scope = this.getAnchorScope(pin, container);
             const element = await findAnchoredElement(pin.anchor, scope);
             return !!element;
         }
 
-        const range = await findAnchorRange(pin.anchor, scope);
         return !!range;
+    }
+
+    private async resolveAnchorRange(pin: Pin, container: Element | Window): Promise<Range | null> {
+        if (!pin.anchor || pin.anchor.exact.startsWith('[IMG:')) return null;
+        const scope = this.getAnchorScope(pin, container);
+        const containerScope = container instanceof Element ? container : document.body;
+        const fallbackScope = containerScope !== scope ? containerScope : undefined;
+        return await findAnchorRangeNear(pin.anchor, scope, fallbackScope, pin.scrollY, container, containerScope);
     }
 
     private async loadPins(): Promise<void> {
@@ -609,7 +688,7 @@ export class TopBar {
                 return;
             }
 
-            const range = await findAnchorRange(pin.anchor, scope);
+            let range = await this.resolveAnchorRange(pin, container);
             if (range) {
                 await scrollToRange(range, container);
                 highlightRange(range);
@@ -619,6 +698,23 @@ export class TopBar {
                     this.renderPinList();
                 }
                 return;
+            }
+
+            // If not found, scroll to stored position and retry once (handles virtualized DOM)
+            if (typeof pin.scrollY === 'number') {
+                scrollContainer(container, pin.scrollY);
+                await new Promise(resolve => setTimeout(resolve, 400));
+                range = await this.resolveAnchorRange(pin, container);
+                if (range) {
+                    await scrollToRange(range, container);
+                    highlightRange(range);
+                    if (pin.isInvalid) {
+                        pin.isInvalid = false;
+                        await updatePin(pin.id, { isInvalid: false });
+                        this.renderPinList();
+                    }
+                    return;
+                }
             }
 
             await this.markPinInvalid(pin);
@@ -712,8 +808,11 @@ export class TopBar {
         // Add Pin button
         const addPinBtn = this.shadowRoot.getElementById('add-pin-btn');
         if (addPinBtn) {
+            addPinBtn.addEventListener('mousedown', () => {
+                this.captureSelectionForPin();
+            });
             addPinBtn.addEventListener('click', () => {
-                this.handleAddPin();
+                this.handleAddPin(true);
             });
         }
 
@@ -731,8 +830,24 @@ export class TopBar {
     /**
      * Handle Add Pin button click
      */
-    private async handleAddPin(): Promise<void> {
+    private async handleAddPin(respectSelection: boolean): Promise<void> {
         try {
+            const selectionContext = respectSelection ? this.getSelectionContext() : null;
+            this.pendingSelectionRange = null;
+            this.pendingSelectionElement = null;
+            if (selectionContext) {
+                try {
+                    const pin = await createElementPin(selectionContext.element, selectionContext.range);
+                    await addPin(pin);
+                    this.pins.push(pin);
+                    this.renderPinList(pin.id);
+                    console.log(`[Page Pins] Element Pin created from selection: ${pin.label}`);
+                    return;
+                } catch (error) {
+                    console.error('[Page Pins] Failed to create element pin from selection:', error);
+                }
+            }
+
             // Create a new Page Pin (auto-detects scroll container)
             const pin = createPagePin();
 
@@ -753,6 +868,6 @@ export class TopBar {
      * Create a Page Pin (called from keyboard shortcut)
      */
     createPagePin(): void {
-        this.handleAddPin();
+        this.handleAddPin(false);
     }
 }

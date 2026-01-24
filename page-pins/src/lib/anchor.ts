@@ -614,6 +614,7 @@ export function highlightElement(element: Element, duration: number = 2000): voi
 
 /**
  * Scroll to a text range smoothly
+ * Returns a promise that resolves when scroll has actually stopped
  */
 export function scrollToRange(range: Range, container: Element | Window): Promise<void> {
     const rect = range.getBoundingClientRect();
@@ -628,11 +629,45 @@ export function scrollToRange(range: Range, container: Element | Window): Promis
         containerEl.scrollTo({ top: scrollTop, behavior: 'smooth' });
     }
 
-    return new Promise(resolve => setTimeout(resolve, 600));
+    // Wait for scroll to actually stop by detecting stable position
+    return waitForScrollStop(range);
+}
+
+/**
+ * Wait for scroll to stop by detecting stable range position
+ */
+function waitForScrollStop(range: Range): Promise<void> {
+    return new Promise(resolve => {
+        let lastTop = -99999;
+        let stableCount = 0;
+
+        const check = () => {
+            const rect = range.getBoundingClientRect();
+            const currentTop = rect.top;
+
+            if (Math.abs(currentTop - lastTop) < 1) {
+                stableCount++;
+            } else {
+                stableCount = 0;
+            }
+            lastTop = currentTop;
+
+            if (stableCount >= 3) {
+                // Wait one more frame to ensure stability
+                requestAnimationFrame(() => resolve());
+            } else {
+                requestAnimationFrame(check);
+            }
+        };
+
+        // Start checking after initial delay
+        setTimeout(check, 50);
+    });
 }
 
 /**
  * Scroll to an element smoothly
+ * Returns a promise that resolves when scroll has actually stopped
  */
 export function scrollToElement(element: Element, container: Element | Window): Promise<void> {
     const rect = element.getBoundingClientRect();
@@ -647,5 +682,36 @@ export function scrollToElement(element: Element, container: Element | Window): 
         containerEl.scrollTo({ top: scrollTop, behavior: 'smooth' });
     }
 
-    return new Promise(resolve => setTimeout(resolve, 600));
+    // Wait for scroll to actually stop
+    return waitForElementScrollStop(element);
+}
+
+/**
+ * Wait for scroll to stop by detecting stable element position
+ */
+function waitForElementScrollStop(element: Element): Promise<void> {
+    return new Promise(resolve => {
+        let lastTop = -99999;
+        let stableCount = 0;
+
+        const check = () => {
+            const rect = element.getBoundingClientRect();
+            const currentTop = rect.top;
+
+            if (Math.abs(currentTop - lastTop) < 1) {
+                stableCount++;
+            } else {
+                stableCount = 0;
+            }
+            lastTop = currentTop;
+
+            if (stableCount >= 3) {
+                requestAnimationFrame(() => resolve());
+            } else {
+                requestAnimationFrame(check);
+            }
+        };
+
+        setTimeout(check, 50);
+    });
 }

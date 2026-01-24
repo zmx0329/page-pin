@@ -14,7 +14,10 @@ page-pins/
 │   ├── background.ts          # Service Worker
 │   ├── lib/                   # 核心库
 │   │   ├── types.ts           # Pin 类型定义和滚动容器工具
-│   │   └── storage.ts         # chrome.storage.local 封装
+│   │   ├── storage.ts         # chrome.storage.local 封装
+│   │   ├── anchor.ts          # Element Pin 锚点定位（Step 3）
+│   │   ├── chunker.ts         # 页面内容分块（Step 5）
+│   │   └── search.ts          # 精确搜索逻辑（Step 5）
 │   └── ui/                    # UI 组件
 │       ├── topbar.ts          # TopBar 组件
 │       └── styles.ts          # 样式定义
@@ -60,6 +63,26 @@ chrome.storage.local 封装，提供 CRUD 操作。
 - `updatePin()`：更新 Pin（重命名）
 - `deletePin()`：删除 Pin
 - 按 URL（去除 hash）分组存储
+
+### src/lib/anchor.ts（Step 3 新增）
+Element Pin 锚点定位模块，基于 W3C Web Annotation 规范。
+- `createTextQuoteAnchor()`：创建文本引用锚点
+- `resolveTextQuoteAnchor()`：解析锚点定位到 DOM 元素
+- `highlightElement()`：元素高亮效果
+- `scrollToRange()`：滚动到 Range 位置
+
+### src/lib/chunker.ts（Step 5 新增）
+页面内容分块模块，将页面文本分割为可搜索的块。
+- `TextChunk` 接口：定义文本块结构
+- `getPageChunks()`：获取页面所有文本块
+- `getMergedChunks()`：获取合并后的文本块
+
+### src/lib/search.ts（Step 5 新增）
+精确搜索模块，实现子串匹配。
+- `SearchResult` 接口：定义搜索结果结构
+- `exactSearch()`：精确子串搜索
+- `createMatchRange()`：创建匹配文本的 Range
+- `findQueryInElement()`：在元素内查找关键字位置
 
 ### src/ui/topbar.ts
 TopBar 组件类，管理顶部固定栏 UI。
@@ -154,10 +177,9 @@ esbuild 构建脚本。
 
 ## 后续扩展点
 
-| 步骤 | 将添加的模块 |
-|-----|------------|
-| Step 3 | Element Pin（Alt+点击创建，基于元素锚点） |
-| Step 3 | `src/lib/anchor.ts` - 元素锚定（Apache Annotator） |
-| Step 5 | `src/lib/chunker.ts` - 页面分块 |
-| Step 5 | `src/lib/search.ts` - 搜索逻辑 |
-| Step 6 | 语义搜索相关模块（Transformers.js） |
+| 步骤 | 状态 | 模块 |
+|-----|------|------|
+| Step 3 | ✅ 已完成 | Element Pin + `anchor.ts` |
+| Step 4 | ✅ 已完成 | Pin 管理（重命名/删除/重绑定） |
+| Step 5 | ✅ 已完成 | 精确搜索 + `chunker.ts` + `search.ts` |
+| Step 6 | 待开始 | 语义搜索（Transformers.js） |

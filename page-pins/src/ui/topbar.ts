@@ -1164,6 +1164,10 @@ export class TopBar {
                 return;
             }
 
+            // Get the search query
+            const searchInput = this.shadowRoot.getElementById('search-input') as HTMLInputElement;
+            const query = searchInput?.value?.trim() || '';
+
             // Use scrollIntoView for more reliable scrolling (works with any scroll container)
             element.scrollIntoView({
                 behavior: 'smooth',
@@ -1171,10 +1175,40 @@ export class TopBar {
                 inline: 'nearest'
             });
 
-            // Show blue flash effect after scroll completes
-            setTimeout(() => {
-                this.showSearchFlash(element);
-            }, 300);
+            // Wait for scroll to completely stop, then show flash
+            let lastTop = -99999;
+            let stableCount = 0;
+            const waitForScrollStop = () => {
+                const rect = element.getBoundingClientRect();
+                const currentTop = rect.top;
+
+                // Check if position is stable (hasn't changed for 2 consecutive checks)
+                if (Math.abs(currentTop - lastTop) < 1) {
+                    stableCount++;
+                } else {
+                    stableCount = 0;
+                }
+                lastTop = currentTop;
+
+                if (stableCount >= 2) {
+                    // Scroll has stopped, now show flash at exact keyword position
+                    requestAnimationFrame(() => {
+                        const keywordRange = findQueryInElement(element, query);
+                        if (keywordRange) {
+                            const keywordRect = keywordRange.getBoundingClientRect();
+                            this.showSearchFlashAtRect(keywordRect);
+                        } else {
+                            this.showSearchFlash(element);
+                        }
+                    });
+                } else {
+                    // Keep checking
+                    requestAnimationFrame(waitForScrollStop);
+                }
+            };
+
+            // Start checking after initial delay
+            setTimeout(waitForScrollStop, 100);
 
             // Hide results dropdown after a brief delay
             setTimeout(() => {
@@ -1188,12 +1222,10 @@ export class TopBar {
     }
 
     /**
-     * Show a blue flash effect at the element's position
+     * Show a blue flash effect at a specific rect position (for keyword highlighting)
      */
-    private showSearchFlash(element: Element): void {
-        const rect = element.getBoundingClientRect();
-
-        // Create the flash bar (full width blue line) - use fixed position for SPA compatibility
+    private showSearchFlashAtRect(rect: DOMRect): void {
+        // Create the flash bar (full width blue line) - use fixed position
         const flash = document.createElement('div');
         flash.style.cssText = `
             position: fixed;
@@ -1207,7 +1239,15 @@ export class TopBar {
             animation: page-pins-search-flash 1.5s ease-out forwards;
         `;
 
-        // Add animation style if not exists
+        this.ensureFlashStyle();
+        document.body.appendChild(flash);
+        setTimeout(() => flash.remove(), 1600);
+    }
+
+    /**
+     * Ensure flash animation style exists
+     */
+    private ensureFlashStyle(): void {
         if (!document.getElementById('page-pins-search-flash-style')) {
             const style = document.createElement('style');
             style.id = 'page-pins-search-flash-style';
@@ -1229,11 +1269,14 @@ export class TopBar {
             `;
             document.head.appendChild(style);
         }
+    }
 
-        document.body.appendChild(flash);
-
-        // Remove flash after animation
-        setTimeout(() => flash.remove(), 1600);
+    /**
+     * Show a blue flash effect at the element's position
+     */
+    private showSearchFlash(element: Element): void {
+        const rect = element.getBoundingClientRect();
+        this.showSearchFlashAtRect(rect);
     }
 
     /**

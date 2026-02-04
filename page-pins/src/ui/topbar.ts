@@ -526,7 +526,7 @@ export class TopBar {
         const containerScope = container instanceof Element ? container : document.body;
         const fallbackScope = containerScope !== scope ? containerScope : undefined;
         const positionScope = scope || containerScope;
-        return await findAnchorRangeNear(pin.anchor, scope, fallbackScope, pin.scrollY, container, positionScope);
+        return await findAnchorRangeNear(pin.anchor, scope, fallbackScope, pin.scrollY, container, positionScope, pin.anchorX);
     }
 
     private async loadPins(): Promise<void> {

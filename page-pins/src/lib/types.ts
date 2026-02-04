@@ -57,6 +57,8 @@ export interface Pin {
     containerSelector?: string | null;
     /** CSS selector for the element containing the text anchor (for robust positioning) */
     textElementSelector?: string | null;
+    /** Anchor X position when pin was created (for distinguishing left/right columns) */
+    anchorX?: number | null;
 }
 
 /**

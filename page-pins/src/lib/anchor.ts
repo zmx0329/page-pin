@@ -279,17 +279,42 @@ async function matchPosition(selector: TextPositionAnchor, scopeNode: Element | 
     }
 }
 
-function pickClosestRange(ranges: Range[], scrollTopHint: number | null, container?: Element | Window): Range | null {
+function getRangeScrollLeft(range: Range, container: Element | Window | undefined): number | null {
+    const rect = range.getBoundingClientRect();
+    if (!container || container === window) {
+        return window.scrollX + rect.left;
+    }
+    const containerEl = container as Element;
+    const containerRect = containerEl.getBoundingClientRect();
+    return containerEl.scrollLeft + rect.left - containerRect.left;
+}
+
+function pickClosestRange(
+    ranges: Range[],
+    scrollTopHint: number | null,
+    container?: Element | Window,
+    anchorXHint?: number | null
+): Range | null {
     if (ranges.length === 0) return null;
-    if (scrollTopHint === null) return ranges[0];
+    if (scrollTopHint === null && !anchorXHint) return ranges[0];
 
     let bestRange: Range = ranges[0];
     let bestDistance = Number.POSITIVE_INFINITY;
 
     for (const range of ranges) {
         const rangeTop = getRangeScrollTop(range, container);
-        if (rangeTop === null) continue;
-        const distance = Math.abs(rangeTop - scrollTopHint);
+        const rangeLeft = getRangeScrollLeft(range, container);
+
+        // Calculate distance using both X and Y
+        let distance = 0;
+        if (rangeTop !== null && scrollTopHint !== null) {
+            distance += Math.abs(rangeTop - scrollTopHint);
+        }
+        if (rangeLeft !== null && anchorXHint !== null && anchorXHint !== undefined) {
+            // Weight X distance more heavily to distinguish left/right columns
+            distance += Math.abs(rangeLeft - anchorXHint) * 2;
+        }
+
         if (distance < bestDistance) {
             bestDistance = distance;
             bestRange = range;
@@ -308,7 +333,8 @@ export async function findAnchorRangeNear(
     fallbackScope?: Element | Document,
     scrollTopHint: number | null = null,
     container?: Element | Window,
-    positionScope?: Element | Document
+    positionScope?: Element | Document,
+    anchorXHint?: number | null
 ): Promise<Range | null> {
     if (!anchor || !anchor.exact || anchor.exact.startsWith('[IMG:')) return null;
 
@@ -341,11 +367,11 @@ export async function findAnchorRangeNear(
         }
 
         const fullMatches = await collectMatches(fullSelector, targetScope);
-        const fullBest = pickClosestRange(fullMatches, scrollTopHint, container);
+        const fullBest = pickClosestRange(fullMatches, scrollTopHint, container, anchorXHint);
         if (fullBest) return fullBest;
 
         const exactMatches = await collectMatches(exactSelector, targetScope);
-        const exactBest = pickClosestRange(exactMatches, scrollTopHint, container);
+        const exactBest = pickClosestRange(exactMatches, scrollTopHint, container, anchorXHint);
         if (exactBest) return exactBest;
     }
 
@@ -535,6 +561,16 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
 
     const textElementSelector = anchorElement ? getElementSelector(anchorElement) : null;
 
+    // Calculate anchor X position for left/right column distinction
+    let anchorX: number | null = null;
+    if (anchorRange) {
+        const rect = anchorRange.getBoundingClientRect();
+        anchorX = rect.left + window.scrollX;
+    } else if (element) {
+        const rect = element.getBoundingClientRect();
+        anchorX = rect.left + window.scrollX;
+    }
+
     return {
         id: generatePinId(),
         label: defaultLabel,
@@ -547,6 +583,7 @@ export async function createElementPin(element: Element, rangeHint?: Range | nul
         isInvalid: false,
         containerSelector,
         textElementSelector,
+        anchorX,
     };
 }
 

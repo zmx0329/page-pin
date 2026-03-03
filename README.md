@@ -18,6 +18,7 @@
 <img width="1741" height="504" alt="5cb5cd8022d8e17245addcf2f88ba5e0" src="https://github.com/user-attachments/assets/ebc74d51-959a-46da-9291-6b9a7318c162" />
 <img width="1760" height="345" alt="f03f8f92b77106ab70c027b86fe0e396" src="https://github.com/user-attachments/assets/a43e6ee4-0039-4f00-a52e-3f134ea67554" />
 <img width="1734" height="475" alt="22a2ec4b5d4fe11a92571375c5985295" src="https://github.com/user-attachments/assets/e9f6c330-105e-4fbf-94dd-b9927690fdbe" />
+
 ## 安装到 Chrome
 
 1. 打开 `chrome://extensions`  
